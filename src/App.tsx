@@ -1,0 +1,443 @@
+import { useCallback, useEffect, useRef, useState, type ChangeEvent, type MutableRefObject } from 'react';
+import { Canvas } from '@react-three/fiber';
+import { Environment, Lightformer, PerspectiveCamera } from '@react-three/drei';
+import { EffectComposer, Bloom, Vignette } from '@react-three/postprocessing';
+import * as THREE from 'three';
+import { defaultMediaItems, backgroundVideoItems, type MediaItem } from 'virtual:photo-manifest';
+import { TREE_CONFIG, type TreeMode } from './config/treeConfig';
+import { CosmicBackdrop } from './components/CosmicBackdrop';
+import { WarmWinterVideoBackdrop } from './components/WarmWinterVideoBackdrop';
+import { CosmicGenesisFX } from './components/CosmicGenesisFX';
+import { TreeFoliage } from './components/TreeFoliage';
+import { OpticalFlares } from './components/OpticalFlares';
+import { TopStar } from './components/TopStar';
+import { FairyLights, ChristmasElements, TreeBaseGifts } from './components/TreeDecorations';
+import { PhotoOrnaments } from './components/PhotoOrnaments';
+import { CameraDirector } from './components/CameraDirector';
+import { GestureController } from './components/GestureController';
+
+interface SceneProps {
+  mode: TreeMode;
+  introTimeRef: MutableRefObject<number>;
+  freezeIntro: boolean;
+  rotationSpeed: number;
+  pitchSpeed: number;
+  mediaItems: MediaItem[];
+  bgVideoEnabled: boolean;
+  selectedCardIndex: number | null;
+  onIntroComplete: () => void;
+  onSelectCard: (idx: number | null) => void;
+}
+
+function ChristmasExperience({
+  mode,
+  introTimeRef,
+  freezeIntro,
+  rotationSpeed,
+  pitchSpeed,
+  mediaItems,
+  bgVideoEnabled,
+  selectedCardIndex,
+  onIntroComplete,
+  onSelectCard,
+}: SceneProps) {
+  return (
+    <>
+      <PerspectiveCamera
+        makeDefault
+        position={[
+          TREE_CONFIG.camera.heroPos.x,
+          TREE_CONFIG.camera.heroPos.y,
+          TREE_CONFIG.camera.heroPos.z,
+        ]}
+        fov={TREE_CONFIG.camera.fov}
+        near={0.2}
+        far={420}
+      />
+
+      <CameraDirector
+        mode={mode}
+        introTimeRef={introTimeRef}
+        freezeIntro={freezeIntro}
+        pauseAutoRotate={selectedCardIndex !== null}
+        rotationSpeed={rotationSpeed}
+        pitchSpeed={pitchSpeed}
+        onIntroComplete={onIntroComplete}
+      />
+
+      <CosmicBackdrop introTimeRef={introTimeRef} />
+      <WarmWinterVideoBackdrop
+        introTimeRef={introTimeRef}
+        videos={backgroundVideoItems}
+        enabled={bgVideoEnabled}
+      />
+      {/* Procedural offline-safe cosmic studio reflections: zero CDN stall, crisp silver-gold sheen */}
+      <Environment resolution={256} frames={1}>
+        <Lightformer form="ring" intensity={2.2} color="#fff2db" scale={18} position={[0, 14, 8]} target={[0, 0, 0]} />
+        <Lightformer form="circle" intensity={1.8} color="#a8c8ff" scale={12} position={[-18, 8, -10]} target={[0, 0, 0]} />
+        <Lightformer form="rect" intensity={1.7} color="#ffe6b5" scale={[24, 6, 1]} position={[14, -6, 16]} target={[0, 0, 0]} />
+      </Environment>
+
+      <ambientLight intensity={0.62} color="#454e72" />
+      <pointLight position={[28, 26, 28]} intensity={95} color="#ffebd0" />
+      <pointLight position={[-28, 14, -22]} intensity={58} color="#a8c8ff" />
+      <pointLight position={[0, -14, 18]} intensity={48} color="#ffd59e" />
+
+      {/* Single unified tree group: genesis FX, sculpted pine foliage, cinema flares, lights, ornaments, gifts, Polaroids & orb */}
+      <group position={[0, TREE_CONFIG.tree.yOffset, 0]}>
+        <CosmicGenesisFX mode={mode} introTimeRef={introTimeRef} />
+        <TreeFoliage mode={mode} introTimeRef={introTimeRef} />
+        <OpticalFlares mode={mode} introTimeRef={introTimeRef} />
+        <FairyLights mode={mode} introTimeRef={introTimeRef} />
+        <ChristmasElements mode={mode} introTimeRef={introTimeRef} />
+        <TreeBaseGifts mode={mode} introTimeRef={introTimeRef} />
+        <PhotoOrnaments
+          mode={mode}
+          introTimeRef={introTimeRef}
+          mediaItems={mediaItems}
+          selectedCardIndex={selectedCardIndex}
+          onSelectCard={onSelectCard}
+        />
+        <TopStar mode={mode} introTimeRef={introTimeRef} />
+      </group>
+
+      {/* FloatType + multisampling=0 + HDR Selective Bloom for jewel-sharp highlights */}
+      <EffectComposer frameBufferType={THREE.FloatType} multisampling={0}>
+        <Bloom
+          luminanceThreshold={0.76}
+          luminanceSmoothing={0.38}
+          intensity={0.82}
+          radius={0.58}
+          mipmapBlur
+        />
+        <Vignette eskil={false} offset={0.22} darkness={0.76} />
+      </EffectComposer>
+    </>
+  );
+}
+
+function getInitialParams() {
+  const params = new URLSearchParams(window.location.search);
+  const clean = params.get('clean') === '1';
+  const skipIntro = params.get('skipIntro') === '1';
+  const freeze = params.get('freeze') === '1';
+  const seekRaw = params.get('t');
+  const seekTime = seekRaw !== null ? Number.parseFloat(seekRaw) : NaN;
+  return {
+    clean,
+    skipIntro,
+    freeze,
+    seekTime: Number.isFinite(seekTime) && seekTime >= 0 ? seekTime : null,
+  };
+}
+
+export default function App() {
+  const initParams = useRef(getInitialParams()).current;
+  const [mode, setMode] = useState<TreeMode>(() => {
+    if (initParams.skipIntro) return 'FORMED';
+    if (initParams.seekTime !== null && initParams.seekTime >= TREE_CONFIG.intro.totalDuration) {
+      return 'FORMED';
+    }
+    return 'INTRO';
+  });
+
+  const introTimeRef = useRef<number>(
+    initParams.skipIntro
+      ? TREE_CONFIG.intro.totalDuration + 3.0
+      : initParams.seekTime !== null
+        ? initParams.seekTime
+        : 0
+  );
+
+  const [mediaItems, setMediaItems] = useState<MediaItem[]>(defaultMediaItems);
+  const uploadedBlobUrlsRef = useRef<string[]>([]);
+  const [selectedCardIndex, setSelectedCardIndex] = useState<number | null>(null);
+  const [gestureEnabled, setGestureEnabled] = useState(false);
+  const [debugMode, setDebugMode] = useState(false);
+  const [aiStatus, setAiStatus] = useState('手势未开启');
+  const [bgVideoEnabled, setBgVideoEnabled] = useState(true);
+  const [panelOpen, setPanelOpen] = useState(false);
+  const [rotationSpeed, setRotationSpeed] = useState(0);
+  const [pitchSpeed, setPitchSpeed] = useState(0);
+  const [hudHidden, setHudHidden] = useState(initParams.clean);
+  const fileInputRef = useRef<HTMLInputElement>(null);
+
+  const handleSelectCard = useCallback((idx: number | null) => {
+    setSelectedCardIndex((prev) => (idx === null || prev === idx ? null : idx));
+  }, []);
+
+  const handleIntroComplete = useCallback(() => {
+    setMode('FORMED');
+  }, []);
+
+  const handleReplayIntro = useCallback(() => {
+    setSelectedCardIndex(null);
+    introTimeRef.current = 0;
+    setMode('INTRO');
+  }, []);
+
+  const handleToggleDisperse = useCallback(() => {
+    setSelectedCardIndex(null);
+    if (mode === 'INTRO') {
+      introTimeRef.current = TREE_CONFIG.intro.totalDuration + 2.0;
+      setMode('FORMED');
+      return;
+    }
+    setMode((prev) => (prev === 'CHAOS' ? 'FORMED' : 'CHAOS'));
+  }, [mode]);
+
+  const handleGestureState = useCallback((next: 'CHAOS' | 'FORMED') => {
+    setMode((prev) => (prev === 'INTRO' ? prev : next));
+  }, []);
+
+  const handleGestureMove = useCallback((az: number, pol: number) => {
+    setRotationSpeed(az);
+    setPitchSpeed(pol);
+  }, []);
+
+  const handleUploadMedia = useCallback((e: ChangeEvent<HTMLInputElement>) => {
+    const files = e.target.files;
+    if (!files || files.length === 0) return;
+
+    uploadedBlobUrlsRef.current.forEach((url) => URL.revokeObjectURL(url));
+    const nextUrls: string[] = [];
+    const nextItems: MediaItem[] = Array.from(files).map((f) => {
+      const url = URL.createObjectURL(f);
+      nextUrls.push(url);
+      const isVideo = f.type.startsWith('video/') || /\.(mp4|webm|mov)$/i.test(f.name);
+      return {
+        url,
+        kind: isVideo ? 'video' : 'image',
+        label: f.name.replace(/\.[^.]+$/, ''),
+      };
+    });
+    uploadedBlobUrlsRef.current = nextUrls;
+    setSelectedCardIndex(null);
+    setMediaItems(nextItems);
+    e.target.value = '';
+  }, []);
+
+  useEffect(() => {
+    return () => {
+      uploadedBlobUrlsRef.current.forEach((url) => URL.revokeObjectURL(url));
+    };
+  }, []);
+
+  // Keyboard shortcuts: R = Replay, Space = Disperse/Assemble, H = Clean Recording HUD toggle, Esc = shrink card
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        setSelectedCardIndex(null);
+      } else if (e.key === 'h' || e.key === 'H') {
+        setHudHidden((v) => !v);
+      } else if (e.key === 'r' || e.key === 'R') {
+        handleReplayIntro();
+      } else if (e.code === 'Space') {
+        e.preventDefault();
+        handleToggleDisperse();
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [handleReplayIntro, handleToggleDisperse]);
+
+  const isIntro = mode === 'INTRO';
+  const photoCount = mediaItems.filter((m) => m.kind === 'image').length;
+  const videoCount = mediaItems.filter((m) => m.kind === 'video').length;
+
+  return (
+    <div style={{ width: '100vw', height: '100vh', backgroundColor: TREE_CONFIG.colors.bg, position: 'relative', overflow: 'hidden' }}>
+      <div style={{ width: '100%', height: '100%', position: 'absolute', inset: 0, zIndex: 1 }}>
+        <Canvas onPointerMissed={() => setSelectedCardIndex(null)} dpr={[1, 2]} gl={{ antialias: true, toneMapping: THREE.ACESFilmicToneMapping, toneMappingExposure: 1.02 }}>
+          <ChristmasExperience
+            mode={mode}
+            introTimeRef={introTimeRef}
+            freezeIntro={initParams.freeze}
+            rotationSpeed={rotationSpeed}
+            pitchSpeed={pitchSpeed}
+            mediaItems={mediaItems}
+            bgVideoEnabled={bgVideoEnabled}
+            selectedCardIndex={selectedCardIndex}
+            onIntroComplete={handleIntroComplete}
+            onSelectCard={handleSelectCard}
+          />
+        </Canvas>
+      </div>
+
+      <GestureController
+        enabled={gestureEnabled}
+        debugMode={debugMode}
+        onGesture={handleGestureState}
+        onMove={handleGestureMove}
+        onStatus={setAiStatus}
+      />
+
+      <input
+        ref={fileInputRef}
+        type="file"
+        accept="image/*,video/mp4,video/webm,video/quicktime"
+        multiple
+        onChange={handleUploadMedia}
+        style={{ display: 'none' }}
+      />
+
+      {/* Collapsed Discreet Corner Drawer HUD (>99% clean viewport by default; H key hides even the corner pill) */}
+      {!hudHidden && (
+        <>
+          {panelOpen && (
+            <div
+              style={{
+                position: 'absolute',
+                bottom: 64,
+                right: 20,
+                width: 256,
+                zIndex: 20,
+                padding: 14,
+                borderRadius: 12,
+                background: 'rgba(10, 18, 36, 0.78)',
+                border: '1px solid rgba(255, 216, 117, 0.34)',
+                backdropFilter: 'blur(12px)',
+                boxShadow: '0 16px 40px rgba(0, 0, 0, 0.48)',
+                display: 'flex',
+                flexDirection: 'column',
+                gap: 10,
+                userSelect: 'none',
+              }}
+            >
+              <div>
+                <div style={{ fontSize: 10, letterSpacing: 2.0, color: 'rgba(255,216,117,0.82)', textTransform: 'uppercase' }}>
+                  三角洲暖冬节 · WARM WINTER
+                </div>
+                <div style={{ fontSize: 14, fontWeight: 700, color: '#ffe39c', marginTop: 2 }}>
+                  {photoCount}图{videoCount > 0 ? ` · ${videoCount}视频` : ''}{' '}
+                  <span style={{ fontSize: 11, fontWeight: 400, color: 'rgba(245,239,224,0.65)' }}>
+                    · {TREE_CONFIG.counts.ornaments} 挂卡
+                  </span>
+                </div>
+              </div>
+
+              <button onClick={handleToggleDisperse} style={{ ...btnPrimaryStyle, width: '100%' }}>
+                {isIntro ? '跳过开场' : mode === 'CHAOS' ? '聚合圣诞树 (Space)' : '散开星空 (Space)'}
+              </button>
+
+              <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 7 }}>
+                <button onClick={handleReplayIntro} style={btnStyle(false)} title="快捷键 R">
+                  重播开场 (R)
+                </button>
+
+                <button
+                  onClick={() => setBgVideoEnabled((prev) => !prev)}
+                  style={btnStyle(bgVideoEnabled)}
+                >
+                  背景投影：{bgVideoEnabled ? '开' : '关'}
+                </button>
+
+                <button onClick={() => fileInputRef.current?.click()} style={btnStyle(false)}>
+                  导入素材 ({mediaItems.length})
+                </button>
+
+                <button
+                  onClick={() => {
+                    setGestureEnabled((prev) => {
+                      const next = !prev;
+                      if (!next) setDebugMode(false);
+                      return next;
+                    });
+                  }}
+                  style={btnStyle(gestureEnabled)}
+                >
+                  {gestureEnabled ? '关闭手势' : '开启手势'}
+                </button>
+
+                {gestureEnabled && (
+                  <button onClick={() => setDebugMode((v) => !v)} style={btnStyle(debugMode)}>
+                    {debugMode ? '隐藏画面' : '摄像头预览'}
+                  </button>
+                )}
+
+                <button
+                  onClick={() => {
+                    setPanelOpen(false);
+                    setHudHidden(true);
+                  }}
+                  style={{ ...btnStyle(false), gridColumn: gestureEnabled ? 'auto' : '1 / -1' }}
+                >
+                  隐藏全部 UI (H)
+                </button>
+              </div>
+
+              {gestureEnabled && (
+                <div style={{ fontSize: 11, color: '#ffd875', lineHeight: 1.35 }}>
+                  {aiStatus}
+                </div>
+              )}
+
+              <div style={{ fontSize: 10.5, color: 'rgba(245,239,224,0.58)', textAlign: 'center', paddingTop: 2 }}>
+                拖拽旋转 · 滚轮缩放 · 点击卡片放大
+              </div>
+            </div>
+          )}
+
+          <button
+            onClick={() => setPanelOpen((v) => !v)}
+            style={{
+              position: 'absolute',
+              bottom: 20,
+              right: 20,
+              zIndex: 21,
+              padding: '7px 13px',
+              borderRadius: 999,
+              border: '1px solid rgba(255, 216, 117, 0.40)',
+              background: panelOpen ? 'rgba(255, 216, 117, 0.92)' : 'rgba(10, 18, 36, 0.56)',
+              color: panelOpen ? '#1b1106' : '#f7ebd2',
+              fontSize: 12,
+              fontWeight: 600,
+              letterSpacing: 0.8,
+              cursor: 'pointer',
+              backdropFilter: 'blur(8px)',
+              opacity: panelOpen ? 0.96 : 0.48,
+              transition: 'opacity 0.25s ease, background 0.2s ease',
+            }}
+            onMouseEnter={(e) => {
+              e.currentTarget.style.opacity = '0.96';
+            }}
+            onMouseLeave={(e) => {
+              if (!panelOpen) e.currentTarget.style.opacity = '0.48';
+            }}
+          >
+            {panelOpen ? '× 收起' : '⚙ 控制'}
+          </button>
+        </>
+      )}
+
+    </div>
+  );
+}
+
+function btnStyle(active: boolean) {
+  return {
+    padding: '8px 13px',
+    borderRadius: 8,
+    border: active ? '1px solid #ffd875' : '1px solid rgba(255, 216, 117, 0.36)',
+    background: active ? 'rgba(255, 216, 117, 0.90)' : 'rgba(10, 18, 36, 0.60)',
+    color: active ? '#1b1106' : '#f7ebd2',
+    fontSize: 12,
+    fontWeight: 600,
+    letterSpacing: 0.8,
+    cursor: 'pointer',
+    backdropFilter: 'blur(8px)',
+  } as const;
+}
+
+const btnPrimaryStyle = {
+  padding: '8px 18px',
+  borderRadius: 8,
+  border: '1px solid rgba(255, 216, 117, 0.82)',
+  background: 'linear-gradient(135deg, rgba(217, 50, 72, 0.36), rgba(255, 214, 117, 0.28))',
+  color: '#ffe39c',
+  fontSize: 12,
+  fontWeight: 700,
+  letterSpacing: 1.6,
+  cursor: 'pointer',
+  backdropFilter: 'blur(8px)',
+} as const;
