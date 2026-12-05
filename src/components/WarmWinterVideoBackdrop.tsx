@@ -185,6 +185,10 @@ export function WarmWinterVideoBackdrop({
       video.loop = videos.length <= 1;
       video.muted = true;
       video.playsInline = true;
+      video.setAttribute('playsinline', '');
+      video.setAttribute('webkit-playsinline', '');
+      video.setAttribute('x5-playsinline', 'true');
+      video.setAttribute('x5-video-player-type', 'h5');
       video.preload = 'auto';
 
       const texture = new THREE.VideoTexture(video);
@@ -234,9 +238,11 @@ export function WarmWinterVideoBackdrop({
       }
     };
     window.addEventListener('pointerdown', tryResume);
+    window.addEventListener('touchstart', tryResume, { passive: true });
 
     return () => {
       window.removeEventListener('pointerdown', tryResume);
+      window.removeEventListener('touchstart', tryResume);
       [slotA, slotB].forEach((s) => {
         s.video.pause();
         s.video.removeAttribute('src');

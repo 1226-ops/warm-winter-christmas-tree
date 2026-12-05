@@ -1,7 +1,13 @@
 import { useMemo, useRef, type MutableRefObject } from 'react';
 import { useFrame } from '@react-three/fiber';
 import * as THREE from 'three';
-import { TREE_CONFIG, computeIntroMetrics, createSeededRandom } from '../config/treeConfig';
+import {
+  QUALITY_PROFILES,
+  TREE_CONFIG,
+  computeIntroMetrics,
+  createSeededRandom,
+  type ResolvedQuality,
+} from '../config/treeConfig';
 
 // Fine photographic pinpoint starfield
 const STARS_VERTEX = /* glsl */ `
@@ -82,16 +88,19 @@ const SNOW_FRAGMENT = /* glsl */ `
 
 interface CosmicBackdropProps {
   introTimeRef: MutableRefObject<number>;
+  quality?: ResolvedQuality;
 }
 
-export function CosmicBackdrop({ introTimeRef }: CosmicBackdropProps) {
+export function CosmicBackdrop({ introTimeRef, quality = 'high' }: CosmicBackdropProps) {
   const starMatRef = useRef<THREE.ShaderMaterial>(null);
   const snowMatRef = useRef<THREE.ShaderMaterial>(null);
+  const profile = QUALITY_PROFILES[quality];
+  const milkyStars = profile.milkyStars;
+  const skyStars = profile.skyStars;
+  const snowCount = profile.snow;
 
   const { positions, colors, sizes, phases } = useMemo(() => {
     const rand = createSeededRandom(20251225);
-    const milkyStars = 5200;
-    const skyStars = 3800;
     const total = milkyStars + skyStars;
 
     const positions = new Float32Array(total * 3);
@@ -150,12 +159,12 @@ export function CosmicBackdrop({ introTimeRef }: CosmicBackdropProps) {
     }
 
     return { positions, colors, sizes, phases };
-  }, []);
+  }, [milkyStars, skyStars]);
 
-  // 1,400 drifting warm-winter snowflakes
+  // Drifting warm-winter snowflakes
   const snowData = useMemo(() => {
     const rand = createSeededRandom(12242026);
-    const count = 1400;
+    const count = snowCount;
     const snowPos = new Float32Array(count * 3);
     const snowCols = new Float32Array(count * 3);
     const snowSpeeds = new Float32Array(count);
@@ -183,7 +192,7 @@ export function CosmicBackdrop({ introTimeRef }: CosmicBackdropProps) {
       snowPhases[i] = rand();
     }
     return { snowPos, snowCols, snowSpeeds, snowSizes, snowPhases };
-  }, []);
+  }, [snowCount]);
 
   const starUniforms = useMemo(() => ({ uTime: { value: 0 }, uReveal: { value: 0 } }), []);
   const snowUniforms = useMemo(() => ({ uTime: { value: 0 }, uReveal: { value: 0 } }), []);
@@ -204,8 +213,8 @@ export function CosmicBackdrop({ introTimeRef }: CosmicBackdropProps) {
   return (
     <group>
       <color attach="background" args={[TREE_CONFIG.colors.bg]} />
-      {/* 9,000 Crisp Pinpoint Stars in front of Video Scrim */}
-      <points frustumCulled={false} renderOrder={-8}>
+      {/* Crisp Pinpoint Stars in front of Video Scrim */}
+      <points key={milkyStars + skyStars} frustumCulled={false} renderOrder={-8}>
         <bufferGeometry>
           <bufferAttribute attach="attributes-position" args={[positions, 3]} />
           <bufferAttribute attach="attributes-aColor" args={[colors, 3]} />
@@ -222,8 +231,8 @@ export function CosmicBackdrop({ introTimeRef }: CosmicBackdropProps) {
           blending={THREE.AdditiveBlending}
         />
       </points>
-      {/* 1,400 Drifting 3D Warm-Winter Snowflakes */}
-      <points frustumCulled={false} renderOrder={-7}>
+      {/* Drifting 3D Warm-Winter Snowflakes */}
+      <points key={snowCount} frustumCulled={false} renderOrder={-7}>
         <bufferGeometry>
           <bufferAttribute attach="attributes-position" args={[snowData.snowPos, 3]} />
           <bufferAttribute attach="attributes-aColor" args={[snowData.snowCols, 3]} />

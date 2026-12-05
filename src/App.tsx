@@ -4,7 +4,14 @@ import { Environment, Lightformer, PerspectiveCamera } from '@react-three/drei';
 import { EffectComposer, Bloom, Vignette } from '@react-three/postprocessing';
 import * as THREE from 'three';
 import { defaultMediaItems, backgroundVideoItems, type MediaItem } from 'virtual:photo-manifest';
-import { TREE_CONFIG, type TreeMode } from './config/treeConfig';
+import {
+  QUALITY_PROFILES,
+  TREE_CONFIG,
+  detectIsMobileDevice,
+  type QualityPreset,
+  type ResolvedQuality,
+  type TreeMode,
+} from './config/treeConfig';
 import { CosmicBackdrop } from './components/CosmicBackdrop';
 import { WarmWinterVideoBackdrop } from './components/WarmWinterVideoBackdrop';
 import { CosmicGenesisFX } from './components/CosmicGenesisFX';
@@ -18,6 +25,7 @@ import { GestureController } from './components/GestureController';
 
 interface SceneProps {
   mode: TreeMode;
+  quality: ResolvedQuality;
   introTimeRef: MutableRefObject<number>;
   freezeIntro: boolean;
   rotationSpeed: number;
@@ -31,6 +39,7 @@ interface SceneProps {
 
 function ChristmasExperience({
   mode,
+  quality,
   introTimeRef,
   freezeIntro,
   rotationSpeed,
@@ -65,7 +74,7 @@ function ChristmasExperience({
         onIntroComplete={onIntroComplete}
       />
 
-      <CosmicBackdrop introTimeRef={introTimeRef} />
+      <CosmicBackdrop introTimeRef={introTimeRef} quality={quality} />
       <WarmWinterVideoBackdrop
         introTimeRef={introTimeRef}
         videos={backgroundVideoItems}
@@ -86,7 +95,7 @@ function ChristmasExperience({
       {/* Single unified tree group: genesis FX, sculpted pine foliage, cinema flares, lights, ornaments, gifts, Polaroids & orb */}
       <group position={[0, TREE_CONFIG.tree.yOffset, 0]}>
         <CosmicGenesisFX mode={mode} introTimeRef={introTimeRef} />
-        <TreeFoliage mode={mode} introTimeRef={introTimeRef} />
+        <TreeFoliage mode={mode} introTimeRef={introTimeRef} quality={quality} />
         <OpticalFlares mode={mode} introTimeRef={introTimeRef} />
         <FairyLights mode={mode} introTimeRef={introTimeRef} />
         <ChristmasElements mode={mode} introTimeRef={introTimeRef} />
@@ -95,14 +104,19 @@ function ChristmasExperience({
           mode={mode}
           introTimeRef={introTimeRef}
           mediaItems={mediaItems}
+          lazyVideos={quality === 'smooth'}
           selectedCardIndex={selectedCardIndex}
           onSelectCard={onSelectCard}
         />
         <TopStar mode={mode} introTimeRef={introTimeRef} />
       </group>
 
-      {/* FloatType + multisampling=0 + HDR Selective Bloom for jewel-sharp highlights */}
-      <EffectComposer frameBufferType={THREE.FloatType} multisampling={0}>
+      {/* HalfFloatType on mobile/smooth for WebGL FBO compatibility; FloatType on desktop high */}
+      <EffectComposer
+        key={quality}
+        frameBufferType={quality === 'smooth' ? THREE.HalfFloatType : THREE.FloatType}
+        multisampling={0}
+      >
         <Bloom
           luminanceThreshold={0.76}
           luminanceSmoothing={0.38}
@@ -152,6 +166,10 @@ export default function App() {
   const [mediaItems, setMediaItems] = useState<MediaItem[]>(defaultMediaItems);
   const uploadedBlobUrlsRef = useRef<string[]>([]);
   const [selectedCardIndex, setSelectedCardIndex] = useState<number | null>(null);
+  const [isMobile, setIsMobile] = useState(() => detectIsMobileDevice());
+  const [qualityPreset, setQualityPreset] = useState<QualityPreset>('auto');
+  const resolvedQuality: ResolvedQuality =
+    qualityPreset === 'auto' ? (isMobile ? 'smooth' : 'high') : qualityPreset;
   const [gestureEnabled, setGestureEnabled] = useState(false);
   const [debugMode, setDebugMode] = useState(false);
   const [aiStatus, setAiStatus] = useState('手势未开启');
@@ -161,6 +179,16 @@ export default function App() {
   const [pitchSpeed, setPitchSpeed] = useState(0);
   const [hudHidden, setHudHidden] = useState(initParams.clean);
   const fileInputRef = useRef<HTMLInputElement>(null);
+
+  useEffect(() => {
+    const onResize = () => setIsMobile(detectIsMobileDevice());
+    window.addEventListener('resize', onResize);
+    return () => window.removeEventListener('resize', onResize);
+  }, []);
+
+  const handleCycleQuality = useCallback(() => {
+    setQualityPreset((prev) => (prev === 'auto' ? 'smooth' : prev === 'smooth' ? 'high' : 'auto'));
+  }, []);
 
   const handleSelectCard = useCallback((idx: number | null) => {
     setSelectedCardIndex((prev) => (idx === null || prev === idx ? null : idx));
@@ -244,13 +272,29 @@ export default function App() {
   const isIntro = mode === 'INTRO';
   const photoCount = mediaItems.filter((m) => m.kind === 'image').length;
   const videoCount = mediaItems.filter((m) => m.kind === 'video').length;
+  const qualityLabel =
+    qualityPreset === 'auto'
+      ? `画质：自动(${resolvedQuality === 'smooth' ? '流畅' : '高清'})`
+      : qualityPreset === 'smooth'
+        ? '画质：流畅'
+        : '画质：高清';
 
   return (
-    <div style={{ width: '100vw', height: '100vh', backgroundColor: TREE_CONFIG.colors.bg, position: 'relative', overflow: 'hidden' }}>
+    <div style={{ width: '100vw', height: '100dvh', backgroundColor: TREE_CONFIG.colors.bg, position: 'relative', overflow: 'hidden', touchAction: 'none' }}>
       <div style={{ width: '100%', height: '100%', position: 'absolute', inset: 0, zIndex: 1 }}>
-        <Canvas onPointerMissed={() => setSelectedCardIndex(null)} dpr={[1, 2]} gl={{ antialias: true, toneMapping: THREE.ACESFilmicToneMapping, toneMappingExposure: 1.02 }}>
+        <Canvas
+          onPointerMissed={() => setSelectedCardIndex(null)}
+          dpr={QUALITY_PROFILES[resolvedQuality].dpr}
+          gl={{
+            antialias: !isMobile && resolvedQuality === 'high',
+            powerPreference: 'high-performance',
+            toneMapping: THREE.ACESFilmicToneMapping,
+            toneMappingExposure: 1.02,
+          }}
+        >
           <ChristmasExperience
             mode={mode}
+            quality={resolvedQuality}
             introTimeRef={introTimeRef}
             freezeIntro={initParams.freeze}
             rotationSpeed={rotationSpeed}
@@ -288,13 +332,16 @@ export default function App() {
             <div
               style={{
                 position: 'absolute',
-                bottom: 64,
-                right: 20,
-                width: 256,
+                bottom: 'calc(64px + env(safe-area-inset-bottom, 0px))',
+                right: 'calc(16px + env(safe-area-inset-right, 0px))',
+                width: isMobile ? 'min(290px, calc(100vw - 32px))' : 272,
+                maxWidth: 'calc(100vw - 32px)',
+                maxHeight: 'calc(100dvh - 90px - env(safe-area-inset-bottom, 0px))',
+                overflowY: 'auto',
                 zIndex: 20,
                 padding: 14,
                 borderRadius: 12,
-                background: 'rgba(10, 18, 36, 0.78)',
+                background: 'rgba(10, 18, 36, 0.80)',
                 border: '1px solid rgba(255, 216, 117, 0.34)',
                 backdropFilter: 'blur(12px)',
                 boxShadow: '0 16px 40px rgba(0, 0, 0, 0.48)',
@@ -316,24 +363,42 @@ export default function App() {
                 </div>
               </div>
 
-              <button onClick={handleToggleDisperse} style={{ ...btnPrimaryStyle, width: '100%' }}>
-                {isIntro ? '跳过开场' : mode === 'CHAOS' ? '聚合圣诞树 (Space)' : '散开星空 (Space)'}
+              <button
+                onClick={handleToggleDisperse}
+                style={{ ...btnPrimaryStyle, width: '100%', minHeight: isMobile ? 40 : undefined }}
+              >
+                {isIntro
+                  ? '跳过开场'
+                  : mode === 'CHAOS'
+                    ? isMobile ? '聚合圣诞树' : '聚合圣诞树 (Space)'
+                    : isMobile ? '散开星空' : '散开星空 (Space)'}
               </button>
 
               <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 7 }}>
-                <button onClick={handleReplayIntro} style={btnStyle(false)} title="快捷键 R">
-                  重播开场 (R)
+                <button
+                  onClick={handleReplayIntro}
+                  style={btnStyle(false, isMobile)}
+                  title={isMobile ? undefined : '快捷键 R'}
+                >
+                  {isMobile ? '重播开场' : '重播开场 (R)'}
                 </button>
 
                 <button
                   onClick={() => setBgVideoEnabled((prev) => !prev)}
-                  style={btnStyle(bgVideoEnabled)}
+                  style={btnStyle(bgVideoEnabled, isMobile)}
                 >
                   背景投影：{bgVideoEnabled ? '开' : '关'}
                 </button>
 
-                <button onClick={() => fileInputRef.current?.click()} style={btnStyle(false)}>
+                <button onClick={() => fileInputRef.current?.click()} style={btnStyle(false, isMobile)}>
                   导入素材 ({mediaItems.length})
+                </button>
+
+                <button
+                  onClick={handleCycleQuality}
+                  style={btnStyle(qualityPreset !== 'auto', isMobile)}
+                >
+                  {qualityLabel}
                 </button>
 
                 <button
@@ -344,13 +409,13 @@ export default function App() {
                       return next;
                     });
                   }}
-                  style={btnStyle(gestureEnabled)}
+                  style={btnStyle(gestureEnabled, isMobile)}
                 >
                   {gestureEnabled ? '关闭手势' : '开启手势'}
                 </button>
 
                 {gestureEnabled && (
-                  <button onClick={() => setDebugMode((v) => !v)} style={btnStyle(debugMode)}>
+                  <button onClick={() => setDebugMode((v) => !v)} style={btnStyle(debugMode, isMobile)}>
                     {debugMode ? '隐藏画面' : '摄像头预览'}
                   </button>
                 )}
@@ -360,9 +425,9 @@ export default function App() {
                     setPanelOpen(false);
                     setHudHidden(true);
                   }}
-                  style={{ ...btnStyle(false), gridColumn: gestureEnabled ? 'auto' : '1 / -1' }}
+                  style={{ ...btnStyle(false, isMobile), gridColumn: gestureEnabled ? '1 / -1' : 'auto' }}
                 >
-                  隐藏全部 UI (H)
+                  {isMobile ? '隐藏全部 UI' : '隐藏全部 UI (H)'}
                 </button>
               </div>
 
@@ -373,7 +438,7 @@ export default function App() {
               )}
 
               <div style={{ fontSize: 10.5, color: 'rgba(245,239,224,0.58)', textAlign: 'center', paddingTop: 2 }}>
-                拖拽旋转 · 滚轮缩放 · 点击卡片放大
+                {isMobile ? '单指旋转 · 双指缩放 · 点击卡片放大' : '拖拽旋转 · 滚轮缩放 · 点击卡片放大'}
               </div>
             </div>
           )}
@@ -382,10 +447,11 @@ export default function App() {
             onClick={() => setPanelOpen((v) => !v)}
             style={{
               position: 'absolute',
-              bottom: 20,
-              right: 20,
+              bottom: 'calc(18px + env(safe-area-inset-bottom, 0px))',
+              right: 'calc(18px + env(safe-area-inset-right, 0px))',
               zIndex: 21,
-              padding: '7px 13px',
+              padding: isMobile ? '9px 15px' : '7px 13px',
+              minHeight: isMobile ? 38 : undefined,
               borderRadius: 999,
               border: '1px solid rgba(255, 216, 117, 0.40)',
               background: panelOpen ? 'rgba(255, 216, 117, 0.92)' : 'rgba(10, 18, 36, 0.56)',
@@ -395,14 +461,14 @@ export default function App() {
               letterSpacing: 0.8,
               cursor: 'pointer',
               backdropFilter: 'blur(8px)',
-              opacity: panelOpen ? 0.96 : 0.48,
+              opacity: panelOpen ? 0.96 : isMobile ? 0.68 : 0.48,
               transition: 'opacity 0.25s ease, background 0.2s ease',
             }}
             onMouseEnter={(e) => {
               e.currentTarget.style.opacity = '0.96';
             }}
             onMouseLeave={(e) => {
-              if (!panelOpen) e.currentTarget.style.opacity = '0.48';
+              if (!panelOpen) e.currentTarget.style.opacity = isMobile ? '0.68' : '0.48';
             }}
           >
             {panelOpen ? '× 收起' : '⚙ 控制'}
@@ -414,16 +480,17 @@ export default function App() {
   );
 }
 
-function btnStyle(active: boolean) {
+function btnStyle(active: boolean, isMobile = false) {
   return {
-    padding: '8px 13px',
+    padding: isMobile ? '9px 10px' : '8px 10px',
+    minHeight: isMobile ? 38 : undefined,
     borderRadius: 8,
     border: active ? '1px solid #ffd875' : '1px solid rgba(255, 216, 117, 0.36)',
     background: active ? 'rgba(255, 216, 117, 0.90)' : 'rgba(10, 18, 36, 0.60)',
     color: active ? '#1b1106' : '#f7ebd2',
     fontSize: 12,
     fontWeight: 600,
-    letterSpacing: 0.8,
+    letterSpacing: 0.4,
     cursor: 'pointer',
     backdropFilter: 'blur(8px)',
   } as const;

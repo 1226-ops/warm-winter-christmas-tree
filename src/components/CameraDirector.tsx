@@ -113,20 +113,36 @@ export function CameraDirector({
   pitchSpeed,
   onIntroComplete,
 }: CameraDirectorProps) {
-  const { camera } = useThree();
+  const { camera, size } = useThree();
   const controlsRef = useRef<OrbitControlsImpl>(null);
   const completedRef = useRef(false);
   const formedElapsedRef = useRef(0);
+  const aspect = size.width / Math.max(1, size.height);
+  const portraitScale = aspect < 0.88 ? Math.min(1.88, 0.90 / Math.max(0.40, aspect)) : 1.0;
+  const appliedScaleRef = useRef<number | null>(null);
 
   useEffect(() => {
     if (mode === 'INTRO') {
       completedRef.current = false;
       formedElapsedRef.current = 0;
-    } else if (controlsRef.current) {
+      appliedScaleRef.current = portraitScale;
+      return;
+    }
+    if (appliedScaleRef.current === null || Math.abs(appliedScaleRef.current - portraitScale) > 0.01) {
+      tmpPos
+        .copy(TREE_CONFIG.camera.heroPos)
+        .sub(TREE_CONFIG.camera.heroTarget)
+        .multiplyScalar(portraitScale)
+        .add(TREE_CONFIG.camera.heroTarget);
+      camera.position.copy(tmpPos);
+      camera.lookAt(TREE_CONFIG.camera.heroTarget);
+      appliedScaleRef.current = portraitScale;
+    }
+    if (controlsRef.current) {
       controlsRef.current.target.copy(TREE_CONFIG.camera.heroTarget);
       controlsRef.current.update();
     }
-  }, [mode]);
+  }, [mode, portraitScale, camera]);
 
   useFrame((_, delta) => {
     const clampedDelta = Math.min(delta, 0.05);
@@ -139,6 +155,15 @@ export function CameraDirector({
       const t = introTimeRef.current;
 
       sampleIntroCamera(t, tmpPos, tmpTarget);
+      if (portraitScale > 1.001) {
+        const u = mapTimeToSplineU(t);
+        const introZoom = THREE.MathUtils.lerp(
+          1 + (portraitScale - 1) * 0.65,
+          portraitScale,
+          smoothstep(0.65, 1.0, u)
+        );
+        tmpPos.sub(tmpTarget).multiplyScalar(introZoom).add(tmpTarget);
+      }
       camera.position.copy(tmpPos);
       camera.lookAt(tmpTarget);
 
@@ -148,8 +173,14 @@ export function CameraDirector({
 
       if (t >= TREE_CONFIG.intro.totalDuration && !completedRef.current) {
         completedRef.current = true;
-        camera.position.copy(TREE_CONFIG.camera.heroPos);
+        tmpPos
+          .copy(TREE_CONFIG.camera.heroPos)
+          .sub(TREE_CONFIG.camera.heroTarget)
+          .multiplyScalar(portraitScale)
+          .add(TREE_CONFIG.camera.heroTarget);
+        camera.position.copy(tmpPos);
         camera.lookAt(TREE_CONFIG.camera.heroTarget);
+        appliedScaleRef.current = portraitScale;
         if (controlsRef.current) {
           controlsRef.current.target.copy(TREE_CONFIG.camera.heroTarget);
           controlsRef.current.autoRotateSpeed = 0;
@@ -193,8 +224,8 @@ export function CameraDirector({
       enableZoom
       enableDamping
       dampingFactor={0.06}
-      minDistance={22}
-      maxDistance={98}
+      minDistance={22 * portraitScale}
+      maxDistance={98 * portraitScale}
       autoRotate={mode === 'FORMED' && !pauseAutoRotate && Math.abs(rotationSpeed) < 0.001}
       autoRotateSpeed={0}
       maxPolarAngle={Math.PI / 1.7}

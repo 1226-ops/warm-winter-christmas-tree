@@ -5,6 +5,7 @@ declare module 'virtual:photo-manifest' {
     url: string;
     kind: 'image' | 'video';
     label: string;
+    posterUrl?: string;
   }
   export const defaultMediaItems: MediaItem[];
   export const backgroundVideoItems: MediaItem[];

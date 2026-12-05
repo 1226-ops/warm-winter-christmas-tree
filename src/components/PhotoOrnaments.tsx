@@ -45,7 +45,7 @@ function createFallbackTexture(): THREE.CanvasTexture {
   return tex;
 }
 
-function useDynamicMediaTextures(items: MediaItem[]): LoadedMediaTexture[] {
+function useDynamicMediaTextures(items: MediaItem[], lazyVideos: boolean): LoadedMediaTexture[] {
   const fallback = useMemo(() => createFallbackTexture(), []);
   const fallbackEntry = useMemo<LoadedMediaTexture>(
     () => ({
@@ -77,18 +77,44 @@ function useDynamicMediaTextures(items: MediaItem[]): LoadedMediaTexture[] {
       }
     };
     window.addEventListener('pointerdown', tryPlayVideos, { once: true });
+    window.addEventListener('touchstart', tryPlayVideos, { once: true, passive: true });
 
     Promise.all(
       items.map(
         (item) =>
           new Promise<LoadedMediaTexture>((resolve) => {
             if (item.kind === 'video') {
+              if (lazyVideos && item.posterUrl) {
+                loader.load(
+                  item.posterUrl,
+                  (tex) => {
+                    tex.colorSpace = THREE.SRGBColorSpace;
+                    tex.minFilter = THREE.LinearMipmapLinearFilter;
+                    tex.anisotropy = 4;
+                    ownedTextures.push(tex);
+                    const img = tex.image as HTMLImageElement | undefined;
+                    const aspect =
+                      img && img.naturalWidth > 0 && img.naturalHeight > 0
+                        ? img.naturalWidth / img.naturalHeight
+                        : 16 / 9;
+                    resolve({ texture: tex, aspect, item });
+                  },
+                  undefined,
+                  () => resolve({ texture: fallback, aspect: 16 / 9, item })
+                );
+                return;
+              }
+
               const video = document.createElement('video');
               video.src = item.url;
               video.crossOrigin = 'anonymous';
               video.loop = true;
               video.muted = true;
               video.playsInline = true;
+              video.setAttribute('playsinline', '');
+              video.setAttribute('webkit-playsinline', '');
+              video.setAttribute('x5-playsinline', 'true');
+              video.setAttribute('x5-video-player-type', 'h5');
               video.autoplay = true;
               video.preload = 'auto';
               ownedVideos.push(video);
@@ -161,6 +187,7 @@ function useDynamicMediaTextures(items: MediaItem[]): LoadedMediaTexture[] {
     return () => {
       cancelled = true;
       window.removeEventListener('pointerdown', tryPlayVideos);
+      window.removeEventListener('touchstart', tryPlayVideos);
       ownedVideos.forEach((v) => {
         v.pause();
         v.removeAttribute('src');
@@ -168,7 +195,7 @@ function useDynamicMediaTextures(items: MediaItem[]): LoadedMediaTexture[] {
       });
       ownedTextures.forEach((t) => t.dispose());
     };
-  }, [items, fallback, fallbackEntry]);
+  }, [items, lazyVideos, fallback, fallbackEntry]);
 
   useEffect(() => {
     return () => fallback.dispose();
@@ -195,6 +222,7 @@ interface PhotoOrnamentsProps {
   mode: TreeMode;
   introTimeRef: MutableRefObject<number>;
   mediaItems: MediaItem[];
+  lazyVideos?: boolean;
   selectedCardIndex: number | null;
   onSelectCard: (idx: number | null) => void;
 }
@@ -219,13 +247,23 @@ export function PhotoOrnaments({
   mode,
   introTimeRef,
   mediaItems,
+  lazyVideos = false,
   selectedCardIndex,
   onSelectCard,
 }: PhotoOrnamentsProps) {
-  const entries = useDynamicMediaTextures(mediaItems);
+  const entries = useDynamicMediaTextures(mediaItems, lazyVideos);
   const groupRef = useRef<THREE.Group>(null);
   const chaosBlendRef = useRef(0);
   const count = TREE_CONFIG.counts.ornaments;
+
+  const [activeVideoOverlay, setActiveVideoOverlay] = useState<{
+    cardIndex: number;
+    texture: THREE.VideoTexture;
+  } | null>(null);
+  const lazyPlayerRef = useRef<{
+    video: HTMLVideoElement;
+    texture: THREE.VideoTexture;
+  } | null>(null);
 
   const spotlightsRef = useRef<SpotlightSlot[]>([
     { cardIndex: -1, startTime: -999, duration: 5.0, peakScale: 1.5, nextReadyOffset: 0.4 },
@@ -237,8 +275,81 @@ export function PhotoOrnaments({
   const cardSelectRef = useRef<Float32Array>(new Float32Array(count));
 
   useEffect(() => {
+    if (!lazyVideos || selectedCardIndex === null || entries.length === 0) {
+      if (lazyPlayerRef.current) {
+        lazyPlayerRef.current.video.pause();
+      }
+      setActiveVideoOverlay(null);
+      return;
+    }
+
+    const entry = entries[selectedCardIndex % entries.length];
+    if (!entry || entry.item.kind !== 'video' || !entry.item.url) {
+      if (lazyPlayerRef.current) {
+        lazyPlayerRef.current.video.pause();
+      }
+      setActiveVideoOverlay(null);
+      return;
+    }
+
+    let player = lazyPlayerRef.current;
+    if (!player) {
+      const video = document.createElement('video');
+      video.crossOrigin = 'anonymous';
+      video.loop = true;
+      video.muted = true;
+      video.playsInline = true;
+      video.setAttribute('playsinline', '');
+      video.setAttribute('webkit-playsinline', '');
+      video.setAttribute('x5-playsinline', 'true');
+      video.setAttribute('x5-video-player-type', 'h5');
+      video.preload = 'auto';
+
+      const texture = new THREE.VideoTexture(video);
+      texture.colorSpace = THREE.SRGBColorSpace;
+      texture.minFilter = THREE.LinearFilter;
+      texture.magFilter = THREE.LinearFilter;
+      texture.generateMipmaps = false;
+
+      player = { video, texture };
+      lazyPlayerRef.current = player;
+    }
+
+    let cancelled = false;
+    const { video, texture } = player;
+    video.src = entry.item.url;
+    video.load();
+
+    const activate = () => {
+      if (cancelled) return;
+      setActiveVideoOverlay({ cardIndex: selectedCardIndex, texture });
+    };
+
+    if (video.readyState >= 2) {
+      activate();
+    } else {
+      setActiveVideoOverlay(null);
+      video.addEventListener('loadeddata', activate, { once: true });
+    }
+    video.play().catch(() => {});
+
+    return () => {
+      cancelled = true;
+      video.removeEventListener('loadeddata', activate);
+    };
+  }, [lazyVideos, selectedCardIndex, entries]);
+
+  useEffect(() => {
     return () => {
       document.body.style.cursor = 'auto';
+      const player = lazyPlayerRef.current;
+      if (player) {
+        player.video.pause();
+        player.video.removeAttribute('src');
+        player.video.load();
+        player.texture.dispose();
+        lazyPlayerRef.current = null;
+      }
     };
   }, []);
 
@@ -449,13 +560,18 @@ export function PhotoOrnaments({
 
         const enlargedDist = Math.max(8, distToCam - pullDist);
         const fovDeg = (state.camera as THREE.PerspectiveCamera).fov ?? TREE_CONFIG.camera.fov;
+        const viewAspect = state.size.width / Math.max(1, state.size.height);
+        const isPortrait = viewAspect < 1.0;
         const visH = 2 * enlargedDist * Math.tan(THREE.MathUtils.degToRad(fovDeg) * 0.5);
-        const visW = visH * (state.size.width / Math.max(1, state.size.height));
+        const visW = visH * viewAspect;
         const dims = getPolaroidDimensions(entry.aspect);
         const cardArea = Math.max(0.5, dims.borderW * dims.borderH);
-        const areaScale = Math.sqrt((0.095 * visW * visH) / cardArea);
-        const maxHScale = (0.42 * visH) / Math.max(0.2, dims.borderH);
-        const maxWScale = (0.34 * visW) / Math.max(0.2, dims.borderW);
+        const targetAreaFrac = isPortrait ? 0.105 : 0.095;
+        const maxHFrac = isPortrait ? 0.30 : 0.42;
+        const maxWFrac = isPortrait ? 0.48 : 0.34;
+        const areaScale = Math.sqrt((targetAreaFrac * visW * visH) / cardArea);
+        const maxHScale = (maxHFrac * visH) / Math.max(0.2, dims.borderH);
+        const maxWScale = (maxWFrac * visW) / Math.max(0.2, dims.borderW);
         const enlargedScale = Math.min(areaScale, maxHScale, maxWScale);
         cardGroup.scale.setScalar(MathUtils.lerp(baseScaleVal, enlargedScale, selBlend));
       } else {
@@ -479,7 +595,7 @@ export function PhotoOrnaments({
   });
 
   const handleCardClick = (e: ThreeEvent<MouseEvent>, idx: number) => {
-    if (mode === 'INTRO' || entries.length === 0) return;
+    if (e.delta > 8 || mode === 'INTRO' || entries.length === 0) return;
     const entry = entries[idx % entries.length];
     if (!entry.item.url) return;
     e.stopPropagation();
@@ -490,6 +606,8 @@ export function PhotoOrnaments({
     <group ref={groupRef}>
       {cards.map((_, i) => {
         const entry = entries[i % entries.length];
+        const cardTex =
+          activeVideoOverlay?.cardIndex === i ? activeVideoOverlay.texture : entry.texture;
         const isVideo = entry.item.kind === 'video';
         const { photoW, photoH, borderW, borderH, borderOffsetY } = getPolaroidDimensions(
           entry.aspect
@@ -516,12 +634,12 @@ export function PhotoOrnaments({
             <group position={[0, 0, 0.018]}>
               <mesh geometry={unitPlane} scale={[photoW, photoH, 1]}>
                 <meshStandardMaterial
-                  map={entry.texture}
+                  map={cardTex}
                   color="#d8d4cc"
                   roughness={0.88}
                   metalness={0}
                   emissive="#ffffff"
-                  emissiveMap={entry.texture}
+                  emissiveMap={cardTex}
                   emissiveIntensity={0.44}
                   side={THREE.FrontSide}
                 />
@@ -559,12 +677,12 @@ export function PhotoOrnaments({
             <group position={[0, 0, -0.018]} rotation={[0, Math.PI, 0]}>
               <mesh geometry={unitPlane} scale={[photoW, photoH, 1]}>
                 <meshStandardMaterial
-                  map={entry.texture}
+                  map={cardTex}
                   color="#d8d4cc"
                   roughness={0.88}
                   metalness={0}
                   emissive="#ffffff"
-                  emissiveMap={entry.texture}
+                  emissiveMap={cardTex}
                   emissiveIntensity={0.44}
                   side={THREE.FrontSide}
                 />

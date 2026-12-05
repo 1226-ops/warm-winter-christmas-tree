@@ -1,0 +1,15 @@
+{
+  "name": "三角洲暖冬节 · 3D星河圣诞树",
+  "short_name": "暖冬星河树",
+  "start_url": "./",
+  "display": "standalone",
+  "background_color": "#09132b",
+  "theme_color": "#09132b",
+  "icons": [
+    {
+      "src": "vite.svg",
+      "sizes": "any",
+      "type": "image/svg+xml"
+    }
+  ]
+}

@@ -3,11 +3,13 @@ import { useFrame } from '@react-three/fiber';
 import * as THREE from 'three';
 import { MathUtils } from 'three';
 import {
+  QUALITY_PROFILES,
   TREE_CONFIG,
   clamp01,
   computeIntroMetrics,
   createSeededRandom,
   getTreeEnvelopeRadius,
+  type ResolvedQuality,
   type TreeMode,
 } from '../config/treeConfig';
 
@@ -27,6 +29,7 @@ const FOLIAGE_VERTEX = /* glsl */ `
   uniform float uGrow;
   uniform float uChaos;
   uniform float uBaseY;
+  uniform float uSizeBoost;
 
   varying vec3 vColor;
   varying float vAlpha;
@@ -95,10 +98,10 @@ const FOLIAGE_VERTEX = /* glsl */ `
     float closeDamp = 0.50 + 0.50 * smoothstep(7.0, 28.0, dist);
     float baseSize = mix(135.0, 195.0, easedGrow) * (0.48 + 0.85 * sizeRand);
     baseSize *= (0.76 + 0.42 * tipFactor) * (0.80 + 0.20 * apexDamp);
-    baseSize *= mix(1.0, 2.7, aSoftness);
+    baseSize *= mix(1.0, 2.7, aSoftness) * uSizeBoost;
 
     float minPx = mix(2.0, 6.0, aSoftness);
-    float maxPx = mix(18.0, 30.0, aSoftness);
+    float maxPx = mix(18.0, 30.0, aSoftness) * mix(1.0, uSizeBoost, 0.65);
     gl_PointSize = clamp((baseSize / dist) * (0.86 + 0.24 * twinkle), minPx, maxPx);
 
     float appear = smoothstep(0.03, 0.28, uDisk);
@@ -140,12 +143,14 @@ const FOLIAGE_FRAGMENT = /* glsl */ `
 interface TreeFoliageProps {
   mode: TreeMode;
   introTimeRef: MutableRefObject<number>;
+  quality?: ResolvedQuality;
 }
 
-export function TreeFoliage({ mode, introTimeRef }: TreeFoliageProps) {
+export function TreeFoliage({ mode, introTimeRef, quality = 'high' }: TreeFoliageProps) {
   const matRef = useRef<THREE.ShaderMaterial>(null);
   const chaosRef = useRef(0);
   const baseY = -TREE_CONFIG.tree.height * 0.5;
+  const count = QUALITY_PROFILES[quality].foliage;
 
   const {
     singularityPositions,
@@ -157,7 +162,6 @@ export function TreeFoliage({ mode, introTimeRef }: TreeFoliageProps) {
     metas,
     softnesses,
   } = useMemo(() => {
-    const count = TREE_CONFIG.counts.foliage;
     const h = TREE_CONFIG.tree.height;
     const rand = createSeededRandom(42026);
 
@@ -418,7 +422,7 @@ export function TreeFoliage({ mode, introTimeRef }: TreeFoliageProps) {
       metas,
       softnesses,
     };
-  }, [baseY]);
+  }, [baseY, count]);
 
   const uniforms = useMemo(
     () => ({
@@ -428,6 +432,7 @@ export function TreeFoliage({ mode, introTimeRef }: TreeFoliageProps) {
       uGrow: { value: 0 },
       uChaos: { value: 0 },
       uBaseY: { value: baseY },
+      uSizeBoost: { value: 1 },
     }),
     [baseY]
   );
@@ -444,11 +449,12 @@ export function TreeFoliage({ mode, introTimeRef }: TreeFoliageProps) {
       mat.uniforms.uDisk.value = metrics.diskExpand;
       mat.uniforms.uGrow.value = metrics.upwardGrow;
       mat.uniforms.uChaos.value = chaosRef.current;
+      mat.uniforms.uSizeBoost.value = QUALITY_PROFILES[quality].foliageSizeBoost;
     }
   });
 
   return (
-    <points frustumCulled={false}>
+    <points key={count} frustumCulled={false}>
       <bufferGeometry>
         <bufferAttribute attach="attributes-position" args={[singularityPositions, 3]} />
         <bufferAttribute attach="attributes-aGalaxyPos" args={[galaxyPositions, 3]} />
