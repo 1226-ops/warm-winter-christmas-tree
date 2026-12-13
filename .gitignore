@@ -26,3 +26,12 @@ dist-ssr
 # Legacy unused assets (replaced by public/warm-winter/)
 public/photos/
 *.tmp.mp4
+
+# Capacitor & Android generated build artifacts
+android/app/build/
+android/build/
+android/.gradle/
+android/local.properties
+android/app/src/main/assets/public/
+dist-standalone/
+dist-apk/

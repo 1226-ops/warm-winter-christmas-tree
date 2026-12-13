@@ -14,12 +14,12 @@ export const QUALITY_PROFILES = {
     dpr: [1, 2] as [number, number],
   },
   smooth: {
-    foliage: 34000,
-    foliageSizeBoost: 1.28,
-    milkyStars: 2400,
-    skyStars: 1800,
-    snow: 650,
-    dpr: [1, 1.5] as [number, number],
+    foliage: 48000,
+    foliageSizeBoost: 1.15,
+    milkyStars: 3200,
+    skyStars: 2400,
+    snow: 900,
+    dpr: [1, 2] as [number, number],
   },
 } as const;
 

@@ -22,6 +22,12 @@ import { FairyLights, ChristmasElements, TreeBaseGifts } from './components/Tree
 import { PhotoOrnaments } from './components/PhotoOrnaments';
 import { CameraDirector } from './components/CameraDirector';
 import { GestureController } from './components/GestureController';
+import {
+  clearAllMediaSlots,
+  loadMediaSlot,
+  saveMediaSlot,
+  type StoredMediaRecord,
+} from './utils/localMediaStore';
 
 interface SceneProps {
   mode: TreeMode;
@@ -31,6 +37,7 @@ interface SceneProps {
   rotationSpeed: number;
   pitchSpeed: number;
   mediaItems: MediaItem[];
+  bgMediaItems: MediaItem[];
   bgVideoEnabled: boolean;
   selectedCardIndex: number | null;
   onIntroComplete: () => void;
@@ -45,6 +52,7 @@ function ChristmasExperience({
   rotationSpeed,
   pitchSpeed,
   mediaItems,
+  bgMediaItems,
   bgVideoEnabled,
   selectedCardIndex,
   onIntroComplete,
@@ -77,7 +85,7 @@ function ChristmasExperience({
       <CosmicBackdrop introTimeRef={introTimeRef} quality={quality} />
       <WarmWinterVideoBackdrop
         introTimeRef={introTimeRef}
-        videos={backgroundVideoItems}
+        videos={bgMediaItems}
         enabled={bgVideoEnabled}
       />
       {/* Procedural offline-safe cosmic studio reflections: zero CDN stall, crisp silver-gold sheen */}
@@ -165,6 +173,9 @@ export default function App() {
 
   const [mediaItems, setMediaItems] = useState<MediaItem[]>(defaultMediaItems);
   const uploadedBlobUrlsRef = useRef<string[]>([]);
+  const [bgMediaItems, setBgMediaItems] = useState<MediaItem[]>(backgroundVideoItems);
+  const uploadedBgBlobUrlsRef = useRef<string[]>([]);
+  const [hasCustomMedia, setHasCustomMedia] = useState(false);
   const [selectedCardIndex, setSelectedCardIndex] = useState<number | null>(null);
   const [isMobile, setIsMobile] = useState(() => detectIsMobileDevice());
   const [qualityPreset, setQualityPreset] = useState<QualityPreset>('auto');
@@ -179,6 +190,7 @@ export default function App() {
   const [pitchSpeed, setPitchSpeed] = useState(0);
   const [hudHidden, setHudHidden] = useState(initParams.clean);
   const fileInputRef = useRef<HTMLInputElement>(null);
+  const bgFileInputRef = useRef<HTMLInputElement>(null);
 
   useEffect(() => {
     const onResize = () => setIsMobile(detectIsMobileDevice());
@@ -228,26 +240,76 @@ export default function App() {
     if (!files || files.length === 0) return;
 
     uploadedBlobUrlsRef.current.forEach((url) => URL.revokeObjectURL(url));
-    const nextUrls: string[] = [];
-    const nextItems: MediaItem[] = Array.from(files).map((f) => {
-      const url = URL.createObjectURL(f);
-      nextUrls.push(url);
-      const isVideo = f.type.startsWith('video/') || /\.(mp4|webm|mov)$/i.test(f.name);
-      return {
-        url,
-        kind: isVideo ? 'video' : 'image',
-        label: f.name.replace(/\.[^.]+$/, ''),
-      };
-    });
-    uploadedBlobUrlsRef.current = nextUrls;
+    const { urls, items, storable } = filesToMediaItems(files);
+    uploadedBlobUrlsRef.current = urls;
     setSelectedCardIndex(null);
-    setMediaItems(nextItems);
+    setMediaItems(items);
+    setHasCustomMedia(true);
+    saveMediaSlot('tree', storable).catch(() => {});
     e.target.value = '';
+  }, []);
+
+  const handleUploadBackdrop = useCallback((e: ChangeEvent<HTMLInputElement>) => {
+    const files = e.target.files;
+    if (!files || files.length === 0) return;
+
+    uploadedBgBlobUrlsRef.current.forEach((url) => URL.revokeObjectURL(url));
+    const { urls, items, storable } = filesToMediaItems(files);
+    uploadedBgBlobUrlsRef.current = urls;
+    setBgMediaItems(items);
+    setBgVideoEnabled(true);
+    setHasCustomMedia(true);
+    saveMediaSlot('backdrop', storable).catch(() => {});
+    e.target.value = '';
+  }, []);
+
+  const handleResetDefaultMedia = useCallback(() => {
+    uploadedBlobUrlsRef.current.forEach((url) => URL.revokeObjectURL(url));
+    uploadedBgBlobUrlsRef.current.forEach((url) => URL.revokeObjectURL(url));
+    uploadedBlobUrlsRef.current = [];
+    uploadedBgBlobUrlsRef.current = [];
+    setSelectedCardIndex(null);
+    setMediaItems(defaultMediaItems);
+    setBgMediaItems(backgroundVideoItems);
+    setHasCustomMedia(false);
+    clearAllMediaSlots().catch(() => {});
+  }, []);
+
+  useEffect(() => {
+    let cancelled = false;
+    (async () => {
+      const [treeRecords, bgRecords] = await Promise.all([
+        loadMediaSlot('tree'),
+        loadMediaSlot('backdrop'),
+      ]);
+      if (cancelled) return;
+      let restored = false;
+      if (treeRecords.length > 0) {
+        const { urls, items } = recordsToMediaItems(treeRecords);
+        uploadedBlobUrlsRef.current.forEach((u) => URL.revokeObjectURL(u));
+        uploadedBlobUrlsRef.current = urls;
+        setMediaItems(items);
+        restored = true;
+      }
+      if (bgRecords.length > 0) {
+        const { urls, items } = recordsToMediaItems(bgRecords);
+        uploadedBgBlobUrlsRef.current.forEach((u) => URL.revokeObjectURL(u));
+        uploadedBgBlobUrlsRef.current = urls;
+        setBgMediaItems(items);
+        setBgVideoEnabled(true);
+        restored = true;
+      }
+      if (restored) setHasCustomMedia(true);
+    })();
+    return () => {
+      cancelled = true;
+    };
   }, []);
 
   useEffect(() => {
     return () => {
       uploadedBlobUrlsRef.current.forEach((url) => URL.revokeObjectURL(url));
+      uploadedBgBlobUrlsRef.current.forEach((url) => URL.revokeObjectURL(url));
     };
   }, []);
 
@@ -274,10 +336,10 @@ export default function App() {
   const videoCount = mediaItems.filter((m) => m.kind === 'video').length;
   const qualityLabel =
     qualityPreset === 'auto'
-      ? `画质：自动(${resolvedQuality === 'smooth' ? '流畅' : '高清'})`
+      ? `画质：自动(${resolvedQuality === 'smooth' ? '高清' : '极致'})`
       : qualityPreset === 'smooth'
-        ? '画质：流畅'
-        : '画质：高清';
+        ? '画质：标准高清'
+        : '画质：极致82K';
 
   return (
     <div style={{ width: '100vw', height: '100dvh', backgroundColor: TREE_CONFIG.colors.bg, position: 'relative', overflow: 'hidden', touchAction: 'none' }}>
@@ -300,6 +362,7 @@ export default function App() {
             rotationSpeed={rotationSpeed}
             pitchSpeed={pitchSpeed}
             mediaItems={mediaItems}
+            bgMediaItems={bgMediaItems}
             bgVideoEnabled={bgVideoEnabled}
             selectedCardIndex={selectedCardIndex}
             onIntroComplete={handleIntroComplete}
@@ -322,6 +385,14 @@ export default function App() {
         accept="image/*,video/mp4,video/webm,video/quicktime"
         multiple
         onChange={handleUploadMedia}
+        style={{ display: 'none' }}
+      />
+      <input
+        ref={bgFileInputRef}
+        type="file"
+        accept="image/*,video/mp4,video/webm,video/quicktime"
+        multiple
+        onChange={handleUploadBackdrop}
         style={{ display: 'none' }}
       />
 
@@ -387,11 +458,15 @@ export default function App() {
                   onClick={() => setBgVideoEnabled((prev) => !prev)}
                   style={btnStyle(bgVideoEnabled, isMobile)}
                 >
-                  背景投影：{bgVideoEnabled ? '开' : '关'}
+                  背景轮播：{bgVideoEnabled ? '开' : '关'}
                 </button>
 
                 <button onClick={() => fileInputRef.current?.click()} style={btnStyle(false, isMobile)}>
-                  导入素材 ({mediaItems.length})
+                  换树身素材 ({mediaItems.length})
+                </button>
+
+                <button onClick={() => bgFileInputRef.current?.click()} style={btnStyle(false, isMobile)}>
+                  换背景图/视频 ({bgMediaItems.length})
                 </button>
 
                 <button
@@ -429,6 +504,15 @@ export default function App() {
                 >
                   {isMobile ? '隐藏全部 UI' : '隐藏全部 UI (H)'}
                 </button>
+
+                {hasCustomMedia && (
+                  <button
+                    onClick={handleResetDefaultMedia}
+                    style={{ ...btnStyle(false, isMobile), gridColumn: '1 / -1' }}
+                  >
+                    恢复默认素材
+                  </button>
+                )}
               </div>
 
               {gestureEnabled && (
@@ -478,6 +562,35 @@ export default function App() {
 
     </div>
   );
+}
+
+function recordsToMediaItems(records: StoredMediaRecord[]): { urls: string[]; items: MediaItem[] } {
+  const urls: string[] = [];
+  const items: MediaItem[] = records.map((rec) => {
+    const url = URL.createObjectURL(rec.blob);
+    urls.push(url);
+    return { url, kind: rec.kind, label: rec.label };
+  });
+  return { urls, items };
+}
+
+function filesToMediaItems(files: FileList): {
+  urls: string[];
+  items: MediaItem[];
+  storable: Array<{ file: Blob; kind: 'image' | 'video'; label: string }>;
+} {
+  const urls: string[] = [];
+  const storable: Array<{ file: Blob; kind: 'image' | 'video'; label: string }> = [];
+  const items: MediaItem[] = Array.from(files).map((f) => {
+    const url = URL.createObjectURL(f);
+    urls.push(url);
+    const isVideo = f.type.startsWith('video/') || /\.(mp4|webm|mov)$/i.test(f.name);
+    const kind = isVideo ? 'video' : 'image';
+    const label = f.name.replace(/\.[^.]+$/, '');
+    storable.push({ file: f, kind, label });
+    return { url, kind, label };
+  });
+  return { urls, items, storable };
 }
 
 function btnStyle(active: boolean, isMobile = false) {

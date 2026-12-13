@@ -4,6 +4,9 @@ import * as THREE from 'three';
 import type { MediaItem } from 'virtual:photo-manifest';
 import { TREE_CONFIG, computeIntroMetrics, smoothstep } from '../config/treeConfig';
 
+const IMAGE_SLIDE_DURATION = 3.5;
+const FADE_DURATION = 0.65;
+
 const VIDEO_BACKDROP_VERTEX = /* glsl */ `
   varying vec2 vUv;
   void main() {
@@ -17,6 +20,8 @@ const VIDEO_BACKDROP_FRAGMENT = /* glsl */ `
   uniform sampler2D uTexB;
   uniform float uAspectA;
   uniform float uAspectB;
+  uniform float uZoomA;
+  uniform float uZoomB;
   uniform float uViewAspect;
   uniform float uMix;
   uniform float uMasterOpacity;
@@ -65,13 +70,14 @@ const VIDEO_BACKDROP_FRAGMENT = /* glsl */ `
     return c;
   }
 
-  vec3 sampleVideo(sampler2D tex, vec2 uv, float vidAspect, float viewAspect) {
-    vec2 coverUv = getCoverUv(uv, vidAspect, viewAspect);
+  vec3 sampleVideo(sampler2D tex, vec2 uv, float vidAspect, float viewAspect, float zoom) {
+    vec2 zUv = (uv - 0.5) / max(1.0, zoom) + 0.5;
+    vec2 coverUv = getCoverUv(zUv, vidAspect, viewAspect);
     if (vidAspect >= 1.1) {
       return sampleBlurred5(tex, coverUv, 0.0025);
     }
     vec3 backCol = sampleBlurred9(tex, coverUv, 0.014) * 0.55;
-    vec2 containUv = getContainUv(uv, vidAspect, viewAspect);
+    vec2 containUv = getContainUv(zUv, vidAspect, viewAspect);
     float feather =
       smoothstep(0.0, 0.14, containUv.x) *
       smoothstep(1.0, 0.86, containUv.x) *
@@ -99,8 +105,8 @@ const VIDEO_BACKDROP_FRAGMENT = /* glsl */ `
       flankWing * flankClear * uSkyReveal * 0.20;
 
     if (uMasterOpacity > 0.002) {
-      vec3 colA = sampleVideo(uTexA, vUv, max(0.3, uAspectA), max(0.3, uViewAspect));
-      vec3 colB = sampleVideo(uTexB, vUv, max(0.3, uAspectB), max(0.3, uViewAspect));
+      vec3 colA = sampleVideo(uTexA, vUv, max(0.3, uAspectA), max(0.3, uViewAspect), uZoomA);
+      vec3 colB = sampleVideo(uTexB, vUv, max(0.3, uAspectB), max(0.3, uViewAspect), uZoomB);
       vec3 vidCol = mix(colA, colB, uMix);
 
       float luma = dot(vidCol, vec3(0.299, 0.587, 0.114));
@@ -118,10 +124,53 @@ const VIDEO_BACKDROP_FRAGMENT = /* glsl */ `
   }
 `;
 
-interface VideoSlot {
+interface MediaSlot {
   video: HTMLVideoElement;
   texture: THREE.VideoTexture;
+  imageTex: THREE.Texture | null;
+  imageReady: boolean;
+  kind: 'image' | 'video';
   aspect: number;
+  elapsed: number;
+  loadToken: number;
+}
+
+function loadMediaSlot(slot: MediaSlot, item: MediaItem, isSingle: boolean) {
+  slot.loadToken += 1;
+  const token = slot.loadToken;
+  slot.elapsed = 0;
+  if (slot.imageTex) {
+    slot.imageTex.dispose();
+    slot.imageTex = null;
+  }
+  slot.imageReady = false;
+  slot.kind = item.kind;
+
+  if (item.kind === 'image') {
+    if (!slot.video.paused) slot.video.pause();
+    slot.video.removeAttribute('src');
+    slot.video.load();
+
+    const img = new Image();
+    img.crossOrigin = 'anonymous';
+    img.onload = () => {
+      if (slot.loadToken !== token) return;
+      const tex = new THREE.Texture(img);
+      tex.colorSpace = THREE.SRGBColorSpace;
+      tex.minFilter = THREE.LinearFilter;
+      tex.magFilter = THREE.LinearFilter;
+      tex.generateMipmaps = false;
+      tex.needsUpdate = true;
+      slot.imageTex = tex;
+      slot.aspect = img.naturalHeight > 0 ? img.naturalWidth / img.naturalHeight : 16 / 9;
+      slot.imageReady = true;
+    };
+    img.src = item.url;
+  } else {
+    slot.video.loop = isSingle;
+    slot.video.src = item.url;
+    slot.video.load();
+  }
 }
 
 interface WarmWinterVideoBackdropProps {
@@ -154,6 +203,8 @@ export function WarmWinterVideoBackdrop({
       uTexB: { value: placeholderTex as THREE.Texture },
       uAspectA: { value: 16 / 9 },
       uAspectB: { value: 16 / 9 },
+      uZoomA: { value: 1 },
+      uZoomB: { value: 1 },
       uViewAspect: { value: 16 / 9 },
       uMix: { value: 0 },
       uMasterOpacity: { value: 0 },
@@ -162,7 +213,7 @@ export function WarmWinterVideoBackdrop({
     [placeholderTex]
   );
 
-  const slotsRef = useRef<[VideoSlot, VideoSlot] | null>(null);
+  const slotsRef = useRef<[MediaSlot, MediaSlot] | null>(null);
   const lastPlayAttemptRef = useRef<[number, number]>([0, 0]);
   const cycleRef = useRef({
     activeSlot: 0 as 0 | 1,
@@ -179,7 +230,7 @@ export function WarmWinterVideoBackdrop({
       return;
     }
 
-    const createSlot = (): VideoSlot => {
+    const createSlot = (): MediaSlot => {
       const video = document.createElement('video');
       video.crossOrigin = 'anonymous';
       video.loop = videos.length <= 1;
@@ -197,14 +248,19 @@ export function WarmWinterVideoBackdrop({
       texture.magFilter = THREE.LinearFilter;
       texture.generateMipmaps = false;
 
-      const slot: VideoSlot = {
+      const slot: MediaSlot = {
         video,
         texture,
+        imageTex: null,
+        imageReady: false,
+        kind: 'video',
         aspect: 16 / 9,
+        elapsed: 0,
+        loadToken: 0,
       };
 
       const updateAspect = () => {
-        if (video.videoWidth > 0 && video.videoHeight > 0) {
+        if (slot.kind === 'video' && video.videoWidth > 0 && video.videoHeight > 0) {
           slot.aspect = video.videoWidth / video.videoHeight;
         }
       };
@@ -226,14 +282,13 @@ export function WarmWinterVideoBackdrop({
       started: false,
     };
 
-    slotA.video.src = videos[0].url;
-    slotA.video.load();
+    loadMediaSlot(slotA, videos[0], videos.length <= 1);
 
     const tryResume = () => {
       const pair = slotsRef.current;
       if (!pair) return;
       const act = pair[cycleRef.current.activeSlot];
-      if (act.video.paused && introTimeRef.current >= TREE_CONFIG.intro.totalDuration) {
+      if (act.kind === 'video' && act.video.paused && introTimeRef.current >= TREE_CONFIG.intro.totalDuration) {
         act.video.play().catch(() => {});
       }
     };
@@ -244,10 +299,15 @@ export function WarmWinterVideoBackdrop({
       window.removeEventListener('pointerdown', tryResume);
       window.removeEventListener('touchstart', tryResume);
       [slotA, slotB].forEach((s) => {
+        s.loadToken += 1;
         s.video.pause();
         s.video.removeAttribute('src');
         s.video.load();
         s.texture.dispose();
+        if (s.imageTex) {
+          s.imageTex.dispose();
+          s.imageTex = null;
+        }
       });
       slotsRef.current = null;
     };
@@ -273,7 +333,7 @@ export function WarmWinterVideoBackdrop({
     if (!slots || !enabled || videos.length === 0 || t < totalDuration) {
       if (slots) {
         for (const s of slots) {
-          if (!s.video.paused) s.video.pause();
+          if (s.kind === 'video' && !s.video.paused) s.video.pause();
         }
         if (t < totalDuration && cycleRef.current.started) {
           const cycle = cycleRef.current;
@@ -285,14 +345,18 @@ export function WarmWinterVideoBackdrop({
           cycle.nextPreloaded = false;
           cycle.started = false;
           if (needsReloadFirst && videos.length > 0) {
-            slots[0].video.src = videos[0].url;
-            slots[0].video.load();
-          } else if (slots[0].video.readyState >= 1) {
-            slots[0].video.currentTime = 0;
+            loadMediaSlot(slots[0], videos[0], videos.length <= 1);
+          } else {
+            slots[0].elapsed = 0;
+            if (slots[0].kind === 'video' && slots[0].video.readyState >= 1) {
+              slots[0].video.currentTime = 0;
+            }
           }
         }
       }
       mat.uniforms.uMix.value = 0;
+      mat.uniforms.uZoomA.value = 1;
+      mat.uniforms.uZoomB.value = 1;
       return;
     }
 
@@ -302,14 +366,15 @@ export function WarmWinterVideoBackdrop({
     const act = slots[cycle.activeSlot];
     const stb = slots[1 - cycle.activeSlot];
 
-    if (act.video.videoWidth > 0 && act.video.videoHeight > 0) {
+    if (act.kind === 'video' && act.video.videoWidth > 0 && act.video.videoHeight > 0) {
       act.aspect = act.video.videoWidth / act.video.videoHeight;
     }
-    if (stb.video.videoWidth > 0 && stb.video.videoHeight > 0) {
+    if (stb.kind === 'video' && stb.video.videoWidth > 0 && stb.video.videoHeight > 0) {
       stb.aspect = stb.video.videoWidth / stb.video.videoHeight;
     }
 
     if (
+      act.kind === 'video' &&
       !cycle.crossfading &&
       !act.video.ended &&
       act.video.paused &&
@@ -319,63 +384,112 @@ export function WarmWinterVideoBackdrop({
       act.video.play().catch(() => {});
     }
 
-    const actReady = act.video.readyState >= 2;
-    const stbReady = stb.video.readyState >= 2;
+    const actReady =
+      act.kind === 'image' ? act.imageReady && act.imageTex !== null : act.video.readyState >= 2;
+    const stbReady =
+      stb.kind === 'image' ? stb.imageReady && stb.imageTex !== null : stb.video.readyState >= 2;
 
-    mat.uniforms.uTexA.value = actReady ? act.texture : placeholderTex;
+    const dt = Math.min(delta, 0.05);
+    if (act.kind === 'image' && actReady) {
+      act.elapsed += dt;
+    }
+
+    const zoomA =
+      act.kind === 'image'
+        ? videos.length <= 1
+          ? 1.03 + 0.03 * Math.sin(now * 0.45)
+          : 1.0 + 0.07 * Math.min(1, act.elapsed / (IMAGE_SLIDE_DURATION + FADE_DURATION))
+        : 1.0;
+
+    mat.uniforms.uTexA.value = actReady
+      ? act.kind === 'image'
+        ? act.imageTex!
+        : act.texture
+      : placeholderTex;
     mat.uniforms.uAspectA.value = act.aspect;
-    mat.uniforms.uTexB.value = stbReady ? stb.texture : placeholderTex;
+    mat.uniforms.uZoomA.value = zoomA;
+
+    mat.uniforms.uTexB.value = stbReady
+      ? stb.kind === 'image'
+        ? stb.imageTex!
+        : stb.texture
+      : placeholderTex;
     mat.uniforms.uAspectB.value = stb.aspect;
+    mat.uniforms.uZoomB.value =
+      stb.kind === 'image'
+        ? 1.0 + 0.07 * Math.min(1, stb.elapsed / (IMAGE_SLIDE_DURATION + FADE_DURATION))
+        : 1.0;
 
     if (masterOpacity <= 0.002 || videos.length <= 1) {
       mat.uniforms.uMix.value = 0;
       return;
     }
 
-    const dt = Math.min(delta, 0.05);
-    const rawDur = act.video.duration;
+    const rawDur = act.kind === 'video' ? act.video.duration : IMAGE_SLIDE_DURATION;
     const hasDur = Number.isFinite(rawDur) && rawDur > 0.2;
 
-    if (
-      !cycle.nextPreloaded &&
-      (act.video.ended || (hasDur && act.video.currentTime >= Math.max(0.25, rawDur - 1.6)))
-    ) {
+    const shouldPreload =
+      act.kind === 'image'
+        ? actReady && act.elapsed >= IMAGE_SLIDE_DURATION - 1.2
+        : act.video.ended || (hasDur && act.video.currentTime >= Math.max(0.25, rawDur - 1.6));
+
+    if (!cycle.nextPreloaded && shouldPreload) {
       const nextIdx = (cycle.videoIdx + 1) % videos.length;
-      stb.video.src = videos[nextIdx].url;
-      stb.video.load();
+      loadMediaSlot(stb, videos[nextIdx], false);
       cycle.nextPreloaded = true;
     }
 
-    const nearEnd = act.video.ended || (hasDur && act.video.currentTime >= Math.max(0.1, rawDur - 0.65));
+    const nearEnd =
+      act.kind === 'image'
+        ? actReady && act.elapsed >= IMAGE_SLIDE_DURATION
+        : act.video.ended || (hasDur && act.video.currentTime >= Math.max(0.1, rawDur - FADE_DURATION));
+
     if (!cycle.crossfading && nearEnd) {
       cycle.crossfading = true;
       cycle.fadeElapsed = 0;
-      if (stb.video.readyState >= 1) {
-        stb.video.currentTime = 0;
-      }
-      if (stb.video.paused) {
-        lastPlayAttemptRef.current[1 - cycle.activeSlot] = now;
-        stb.video.play().catch(() => {});
+      if (stb.kind === 'video') {
+        if (stb.video.readyState >= 1) {
+          stb.video.currentTime = 0;
+        }
+        if (stb.video.paused) {
+          lastPlayAttemptRef.current[1 - cycle.activeSlot] = now;
+          stb.video.play().catch(() => {});
+        }
+      } else {
+        stb.elapsed = 0;
       }
     }
 
     if (cycle.crossfading) {
-      if (stb.video.paused && now - lastPlayAttemptRef.current[1 - cycle.activeSlot] > 0.4) {
+      if (
+        stb.kind === 'video' &&
+        stb.video.paused &&
+        now - lastPlayAttemptRef.current[1 - cycle.activeSlot] > 0.4
+      ) {
         lastPlayAttemptRef.current[1 - cycle.activeSlot] = now;
         stb.video.play().catch(() => {});
       }
+      if (stb.kind === 'image' && stbReady) {
+        stb.elapsed += dt;
+      }
       cycle.fadeElapsed += dt;
-      const rawMix = Math.min(1, cycle.fadeElapsed / 0.65);
+      const rawMix = Math.min(1, cycle.fadeElapsed / FADE_DURATION);
       const smoothMix = rawMix * rawMix * (3 - 2 * rawMix);
       mat.uniforms.uMix.value = stbReady ? smoothMix : 0;
 
       if (rawMix >= 1 && (stbReady || cycle.fadeElapsed > 2.0)) {
-        act.video.pause();
+        if (act.kind === 'video') {
+          act.video.pause();
+        }
         cycle.activeSlot = (1 - cycle.activeSlot) as 0 | 1;
         cycle.videoIdx = (cycle.videoIdx + 1) % videos.length;
         cycle.crossfading = false;
         cycle.nextPreloaded = false;
-        mat.uniforms.uTexA.value = stbReady ? stb.texture : placeholderTex;
+        mat.uniforms.uTexA.value = stbReady
+          ? stb.kind === 'image'
+            ? stb.imageTex!
+            : stb.texture
+          : placeholderTex;
         mat.uniforms.uAspectA.value = stb.aspect;
         mat.uniforms.uMix.value = 0;
       }

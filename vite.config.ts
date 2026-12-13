@@ -4,6 +4,8 @@ import { execFileSync } from 'node:child_process';
 import { defineConfig, type Plugin } from 'vite';
 import react from '@vitejs/plugin-react';
 
+const isStandalone = process.env.STANDALONE === '1';
+
 const IMAGE_EXT_RE = /\.(jpe?g|png|webp|avif)$/i;
 const VIDEO_EXT_RE = /\.(mp4|webm|mov)$/i;
 
@@ -485,13 +487,21 @@ function photoManifestPlugin(): Plugin {
       rootDir = config.root;
     },
     buildStart() {
-      listMediaManifest(rootDir);
+      if (!isStandalone) {
+        listMediaManifest(rootDir);
+      }
     },
     resolveId(id) {
       if (id === virtualId) return resolvedVirtualId;
     },
     load(id) {
       if (id === resolvedVirtualId) {
+        if (isStandalone) {
+          return [
+            'export const defaultMediaItems = [];',
+            'export const backgroundVideoItems = [];',
+          ].join('\n');
+        }
         const { defaultMediaItems, backgroundVideoItems } = listMediaManifest(rootDir);
         return [
           `export const defaultMediaItems = ${JSON.stringify(defaultMediaItems)};`,
@@ -534,4 +544,19 @@ function photoManifestPlugin(): Plugin {
 export default defineConfig({
   base: './',
   plugins: [react(), photoManifestPlugin()],
+  ...(isStandalone
+    ? {
+        build: {
+          outDir: 'dist-standalone',
+          emptyOutDir: true,
+          cssCodeSplit: false,
+          assetsInlineLimit: 100_000_000,
+          rollupOptions: {
+            output: {
+              inlineDynamicImports: true,
+            },
+          },
+        },
+      }
+    : {}),
 });
