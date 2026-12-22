@@ -1,47 +1,25 @@
 package com.xiaomai.warmwintertree;
 
-import android.content.Context;
 import android.content.Intent;
 import android.net.Uri;
 import android.util.Base64;
 import androidx.core.content.FileProvider;
-import com.android.apksig.ApkSigner;
 import com.getcapacitor.JSObject;
 import com.getcapacitor.Plugin;
 import com.getcapacitor.PluginCall;
 import com.getcapacitor.PluginMethod;
 import com.getcapacitor.annotation.CapacitorPlugin;
-import java.io.BufferedInputStream;
-import java.io.BufferedOutputStream;
 import java.io.File;
-import java.io.FileInputStream;
 import java.io.FileOutputStream;
-import java.io.FilterOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.nio.charset.StandardCharsets;
-import java.security.KeyStore;
-import java.security.PrivateKey;
-import java.security.cert.Certificate;
-import java.security.cert.X509Certificate;
-import java.util.ArrayList;
-import java.util.Collections;
-import java.util.Enumeration;
-import java.util.List;
 import java.util.Locale;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
-import java.util.zip.CRC32;
-import java.util.zip.ZipEntry;
-import java.util.zip.ZipFile;
-import java.util.zip.ZipOutputStream;
 
 @CapacitorPlugin(name = "ApkRepacker")
 public class ApkRepackerPlugin extends Plugin {
-    private static final String KEY_ALIAS = "warmwinter";
-    private static final char[] KEY_PASS = "warmwinter2026".toCharArray();
-    private static final int SIGN_MIN_SDK = 26;
-
     private final ExecutorService executor = Executors.newSingleThreadExecutor();
     private boolean replaceTree = false;
     private boolean replaceBackdrop = false;
@@ -143,8 +121,17 @@ public class ApkRepackerPlugin extends Plugin {
                 }
 
                 String sourceApkPath = getContext().getApplicationInfo().sourceDir;
-                rebuildUnsignedApk(new File(sourceApkPath), stage, unsignedApk, doTree, doBackdrop);
-                signApk(getContext(), unsignedApk, signedApk);
+                try (InputStream ksIn = getContext().getResources().openRawResource(R.raw.repack_keystore)) {
+                    ApkRepackerCore.repackAndSign(
+                        new File(sourceApkPath),
+                        stage,
+                        unsignedApk,
+                        signedApk,
+                        ksIn,
+                        doTree,
+                        doBackdrop
+                    );
+                }
 
                 deleteRecursive(tmpDir);
                 deleteRecursive(stage);
@@ -183,201 +170,12 @@ public class ApkRepackerPlugin extends Plugin {
         });
     }
 
-    private void rebuildUnsignedApk(
-        File baseApk,
-        File stageDir,
-        File outApk,
-        boolean dropTree,
-        boolean dropBackdrop
-    ) throws IOException {
-        boolean dropVideos = dropTree && dropBackdrop;
-        byte[] buf = new byte[16384];
-
-        try (ZipFile zip = new ZipFile(baseApk);
-             FileOutputStream fos = new FileOutputStream(outApk);
-             CountingOutputStream cos = new CountingOutputStream(new BufferedOutputStream(fos, 65536));
-             ZipOutputStream zos = new ZipOutputStream(cos)) {
-
-            Enumeration<? extends ZipEntry> entries = zip.entries();
-            while (entries.hasMoreElements()) {
-                ZipEntry oldEntry = entries.nextElement();
-                String name = oldEntry.getName();
-                if (shouldSkipEntry(name, dropTree, dropBackdrop, dropVideos)) {
-                    continue;
-                }
-
-                ZipEntry newEntry = new ZipEntry(name);
-                newEntry.setTime(0L);
-
-                if (oldEntry.getMethod() == ZipEntry.STORED) {
-                    newEntry.setMethod(ZipEntry.STORED);
-                    long size = oldEntry.getSize();
-                    long crc = oldEntry.getCrc();
-                    if (size < 0 || crc < 0) {
-                        long[] meta = computeSizeAndCrc(zip.getInputStream(oldEntry), buf);
-                        size = meta[0];
-                        crc = meta[1];
-                    }
-                    newEntry.setSize(size);
-                    newEntry.setCompressedSize(size);
-                    newEntry.setCrc(crc);
-
-                    int align = alignmentForStoredEntry(name);
-                    byte[] nameBytes = name.getBytes(StandardCharsets.UTF_8);
-                    long dataOffset = cos.getCount() + 30L + nameBytes.length;
-                    int pad = (int) ((align - (dataOffset % align)) % align);
-                    if (pad > 0) {
-                        newEntry.setExtra(new byte[pad]);
-                    }
-                } else {
-                    newEntry.setMethod(ZipEntry.DEFLATED);
-                }
-
-                zos.putNextEntry(newEntry);
-                try (InputStream is = zip.getInputStream(oldEntry)) {
-                    copyStream(is, zos, buf);
-                }
-                zos.closeEntry();
-            }
-
-            List<File> stagedFiles = new ArrayList<>();
-            collectFiles(stageDir, stagedFiles);
-            String stageRoot = stageDir.getAbsolutePath();
-            for (File f : stagedFiles) {
-                String rel = f.getAbsolutePath()
-                    .substring(stageRoot.length() + 1)
-                    .replace(File.separatorChar, '/');
-                String zipName = "assets/public/" + rel;
-                ZipEntry newEntry = new ZipEntry(zipName);
-                newEntry.setTime(0L);
-
-                if (isVideoAsset(zipName)) {
-                    newEntry.setMethod(ZipEntry.STORED);
-                    long[] meta;
-                    try (InputStream is = new BufferedInputStream(new FileInputStream(f), 65536)) {
-                        meta = computeSizeAndCrc(is, buf);
-                    }
-                    newEntry.setSize(meta[0]);
-                    newEntry.setCompressedSize(meta[0]);
-                    newEntry.setCrc(meta[1]);
-
-                    byte[] nameBytes = zipName.getBytes(StandardCharsets.UTF_8);
-                    long dataOffset = cos.getCount() + 30L + nameBytes.length;
-                    int pad = (int) ((4 - (dataOffset % 4)) % 4);
-                    if (pad > 0) {
-                        newEntry.setExtra(new byte[pad]);
-                    }
-                } else {
-                    newEntry.setMethod(ZipEntry.DEFLATED);
-                }
-
-                zos.putNextEntry(newEntry);
-                try (InputStream is = new BufferedInputStream(new FileInputStream(f), 65536)) {
-                    copyStream(is, zos, buf);
-                }
-                zos.closeEntry();
-            }
-            zos.finish();
-        }
-    }
-
-    private void signApk(Context context, File unsignedApk, File signedApk) throws Exception {
-        KeyStore ks = KeyStore.getInstance("PKCS12");
-        try (InputStream ksIn = context.getResources().openRawResource(R.raw.repack_keystore)) {
-            ks.load(ksIn, KEY_PASS);
-        }
-        PrivateKey privateKey = (PrivateKey) ks.getKey(KEY_ALIAS, KEY_PASS);
-        Certificate[] chain = ks.getCertificateChain(KEY_ALIAS);
-        if (privateKey == null || chain == null || chain.length == 0) {
-            throw new IllegalStateException("内置签名证书缺失或无效");
-        }
-        List<X509Certificate> certs = new ArrayList<>();
-        for (Certificate c : chain) {
-            certs.add((X509Certificate) c);
-        }
-
-        ApkSigner.SignerConfig signerConfig = new ApkSigner.SignerConfig.Builder(
-            KEY_ALIAS,
-            privateKey,
-            certs
-        ).build();
-
-        ApkSigner signer = new ApkSigner.Builder(Collections.singletonList(signerConfig))
-            .setInputApk(unsignedApk)
-            .setOutputApk(signedApk)
-            .setMinSdkVersion(SIGN_MIN_SDK)
-            .setV1SigningEnabled(true)
-            .setV2SigningEnabled(true)
-            .setV3SigningEnabled(true)
-            .build();
-        signer.sign();
-    }
-
-    private static boolean shouldSkipEntry(
-        String name,
-        boolean dropTree,
-        boolean dropBackdrop,
-        boolean dropVideos
-    ) {
-        if (name.startsWith("META-INF/")) return true;
-        if (name.equals("assets/public/warm-winter/custom-manifest.json")) return true;
-        if (dropTree && (
-            name.startsWith("assets/public/warm-winter/images/") ||
-            name.startsWith("assets/public/warm-winter/posters/")
-        )) {
-            return true;
-        }
-        if (dropBackdrop && name.startsWith("assets/public/warm-winter/backdrop/")) {
-            return true;
-        }
-        return dropVideos && name.startsWith("assets/public/warm-winter/videos/");
-    }
-
-    private static int alignmentForStoredEntry(String name) {
-        return name.endsWith(".so") ? 16384 : 4;
-    }
-
-    private static boolean isVideoAsset(String name) {
-        String lower = name.toLowerCase(Locale.ROOT);
-        return lower.endsWith(".mp4") || lower.endsWith(".webm") || lower.endsWith(".mov");
-    }
-
     private static String sanitizeApkName(String name) {
         if (name == null || name.trim().isEmpty()) {
             return "暖冬星河圣诞树_专属版.apk";
         }
         String clean = name.replaceAll("[\\\\/:*?\"<>|]", "_").trim();
         return clean.toLowerCase(Locale.ROOT).endsWith(".apk") ? clean : clean + ".apk";
-    }
-
-    private static long[] computeSizeAndCrc(InputStream is, byte[] buf) throws IOException {
-        CRC32 crc = new CRC32();
-        long total = 0;
-        int n;
-        while ((n = is.read(buf)) != -1) {
-            crc.update(buf, 0, n);
-            total += n;
-        }
-        return new long[]{total, crc.getValue()};
-    }
-
-    private static void copyStream(InputStream is, ZipOutputStream zos, byte[] buf) throws IOException {
-        int n;
-        while ((n = is.read(buf)) != -1) {
-            zos.write(buf, 0, n);
-        }
-    }
-
-    private static void collectFiles(File dir, List<File> out) {
-        File[] children = dir.listFiles();
-        if (children == null) return;
-        for (File child : children) {
-            if (child.isDirectory()) {
-                collectFiles(child, out);
-            } else if (child.isFile()) {
-                out.add(child);
-            }
-        }
     }
 
     private static void deleteRecursive(File target) {
@@ -392,29 +190,5 @@ public class ApkRepackerPlugin extends Plugin {
         }
         //noinspection ResultOfMethodCallIgnored
         target.delete();
-    }
-
-    private static final class CountingOutputStream extends FilterOutputStream {
-        private long count = 0;
-
-        CountingOutputStream(BufferedOutputStream out) {
-            super(out);
-        }
-
-        long getCount() {
-            return count;
-        }
-
-        @Override
-        public void write(int b) throws IOException {
-            out.write(b);
-            count += 1;
-        }
-
-        @Override
-        public void write(byte[] b, int off, int len) throws IOException {
-            out.write(b, off, len);
-            count += len;
-        }
     }
 }

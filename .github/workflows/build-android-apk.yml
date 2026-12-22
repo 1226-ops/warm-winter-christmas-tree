@@ -57,6 +57,30 @@ jobs:
           cd android
           ./gradlew assembleDebug --no-daemon
 
+      - name: Verify on-device APK repacker (zipalign + apksigner + cert match)
+        run: |
+          BT=$(ls -d "$ANDROID_HOME/build-tools/"* | sort -V | tail -n 1)
+          APKSIG_JAR=$(find "$HOME/.gradle/caches" -name "apksig-[0-9]*.jar" ! -name "*-sources.jar" ! -name "*-javadoc.jar" | head -n 1)
+          echo "Using build-tools: $BT"
+          echo "Using apksig jar: $APKSIG_JAR"
+          mkdir -p /tmp/repack_check /tmp/repack_stage/warm-winter/images dist-apk
+          printf 'dummy-jpg' > /tmp/repack_stage/warm-winter/images/tree_01.jpg
+          printf '{"treeItems":[{"url":"warm-winter/images/tree_01.jpg","kind":"image","label":"test"}]}' > /tmp/repack_stage/warm-winter/custom-manifest.json
+          javac -encoding UTF-8 -cp "$APKSIG_JAR" -d /tmp/repack_check android/app/src/main/java/com/xiaomai/warmwintertree/ApkRepackerCore.java
+          java -cp "/tmp/repack_check:$APKSIG_JAR" com.xiaomai.warmwintertree.ApkRepackerCore \
+            android/app/build/outputs/apk/debug/app-debug.apk \
+            /tmp/repack_stage \
+            android/app/src/main/res/raw/repack_keystore.p12 \
+            dist-apk/repacked_selftest.apk
+          "$BT/zipalign" -c -p 4 dist-apk/repacked_selftest.apk
+          "$BT/apksigner" verify --verbose --print-certs dist-apk/repacked_selftest.apk
+          BASE_CERT=$("$BT/apksigner" verify --print-certs android/app/build/outputs/apk/debug/app-debug.apk | grep "SHA-256 digest:" | head -n 1)
+          REPACK_CERT=$("$BT/apksigner" verify --print-certs dist-apk/repacked_selftest.apk | grep "SHA-256 digest:" | head -n 1)
+          echo "Base cert:   $BASE_CERT"
+          echo "Repack cert: $REPACK_CERT"
+          test "$BASE_CERT" = "$REPACK_CERT"
+          rm -rf dist-apk/repacked_selftest.apk /tmp/repack_check /tmp/repack_stage
+
       - name: Package APK output
         run: |
           mkdir -p dist-apk
