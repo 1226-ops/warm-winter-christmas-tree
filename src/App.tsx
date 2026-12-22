@@ -29,11 +29,10 @@ import {
   type StoredMediaRecord,
 } from './utils/localMediaStore';
 import {
-  isAndroidNativeApp,
-  loadBundledCustomManifest,
-  repackAndShareApk,
-  type RepackableMediaFile,
-} from './utils/apkRepacker';
+  exportAndShareGiftBox,
+  parseGiftBoxFile,
+  type GiftBoxMediaFile,
+} from './utils/giftBox';
 
 interface SceneProps {
   mode: TreeMode;
@@ -181,14 +180,11 @@ export default function App() {
   const uploadedBlobUrlsRef = useRef<string[]>([]);
   const [bgMediaItems, setBgMediaItems] = useState<MediaItem[]>(backgroundVideoItems);
   const uploadedBgBlobUrlsRef = useRef<string[]>([]);
-  const bundledTreeRef = useRef<MediaItem[]>(defaultMediaItems);
-  const bundledBgRef = useRef<MediaItem[]>(backgroundVideoItems);
-  const customTreeFilesRef = useRef<RepackableMediaFile[]>([]);
-  const customBgFilesRef = useRef<RepackableMediaFile[]>([]);
+  const customTreeFilesRef = useRef<GiftBoxMediaFile[]>([]);
+  const customBgFilesRef = useRef<GiftBoxMediaFile[]>([]);
   const [hasCustomMedia, setHasCustomMedia] = useState(false);
-  const [repackBusy, setRepackBusy] = useState(false);
-  const [repackStatus, setRepackStatus] = useState('');
-  const isAndroidApp = isAndroidNativeApp();
+  const [giftBusy, setGiftBusy] = useState(false);
+  const [giftStatus, setGiftStatus] = useState('');
   const [selectedCardIndex, setSelectedCardIndex] = useState<number | null>(null);
   const [isMobile, setIsMobile] = useState(() => detectIsMobileDevice());
   const [qualityPreset, setQualityPreset] = useState<QualityPreset>('auto');
@@ -204,6 +200,7 @@ export default function App() {
   const [hudHidden, setHudHidden] = useState(initParams.clean);
   const fileInputRef = useRef<HTMLInputElement>(null);
   const bgFileInputRef = useRef<HTMLInputElement>(null);
+  const giftBoxInputRef = useRef<HTMLInputElement>(null);
 
   useEffect(() => {
     const onResize = () => setIsMobile(detectIsMobileDevice());
@@ -263,7 +260,7 @@ export default function App() {
     setSelectedCardIndex(null);
     setMediaItems(items);
     setHasCustomMedia(true);
-    setRepackStatus('');
+    setGiftStatus('');
     saveMediaSlot('tree', storable).catch(() => {});
     e.target.value = '';
   }, []);
@@ -283,7 +280,7 @@ export default function App() {
     setBgMediaItems(items);
     setBgVideoEnabled(true);
     setHasCustomMedia(true);
-    setRepackStatus('');
+    setGiftStatus('');
     saveMediaSlot('backdrop', storable).catch(() => {});
     e.target.value = '';
   }, []);
@@ -296,54 +293,96 @@ export default function App() {
     customTreeFilesRef.current = [];
     customBgFilesRef.current = [];
     setSelectedCardIndex(null);
-    setMediaItems(bundledTreeRef.current);
-    setBgMediaItems(bundledBgRef.current);
+    setMediaItems(defaultMediaItems);
+    setBgMediaItems(backgroundVideoItems);
     setHasCustomMedia(false);
-    setRepackStatus('');
+    setGiftStatus('');
     clearAllMediaSlots().catch(() => {});
   }, []);
 
-  const handleRepackAndShare = useCallback(async () => {
-    if (repackBusy) return;
+  const handleExportGiftBox = useCallback(async () => {
+    if (giftBusy) return;
     const treeFiles = customTreeFilesRef.current;
     const backdropFiles = customBgFilesRef.current;
     if (treeFiles.length === 0 && backdropFiles.length === 0) {
-      setRepackStatus('请先换树身或背景素材，再打包专属 App');
+      setGiftStatus('请先换树身或背景素材，再导出专属礼盒');
       return;
     }
 
-    setRepackBusy(true);
+    setGiftBusy(true);
     try {
-      await repackAndShareApk({
-        treeFiles: treeFiles.length > 0 ? treeFiles : null,
-        backdropFiles: backdropFiles.length > 0 ? backdropFiles : null,
-        onProgress: (msg) => setRepackStatus(msg),
+      const res = await exportAndShareGiftBox({
+        treeFiles,
+        backdropFiles,
+        onProgress: (msg) => setGiftStatus(msg),
       });
-      setRepackStatus('已打开分享，接收方安装即见你的照片');
+      const sizeMb = (res.size / (1024 * 1024)).toFixed(1);
+      setGiftStatus(
+        res.method === 'download'
+          ? `已下载专属礼盒（${sizeMb} MB），发给对方后在 App/网页点导入即可`
+          : `已生成专属礼盒（${sizeMb} MB）并打开分享`
+      );
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
-      setRepackStatus(`打包失败：${msg}`);
+      setGiftStatus(`导出失败：${msg}`);
     } finally {
-      setRepackBusy(false);
+      setGiftBusy(false);
     }
-  }, [repackBusy]);
+  }, [giftBusy]);
+
+  const handleImportGiftBox = useCallback(async (e: ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file || giftBusy) return;
+
+    setGiftBusy(true);
+    setGiftStatus('正在读取专属礼盒...');
+    try {
+      const { treeFiles, backdropFiles } = await parseGiftBoxFile(file);
+      if (treeFiles.length > 0) {
+        const { urls, items } = recordsToMediaItems(treeFiles);
+        uploadedBlobUrlsRef.current.forEach((u) => URL.revokeObjectURL(u));
+        uploadedBlobUrlsRef.current = urls;
+        customTreeFilesRef.current = treeFiles;
+        setSelectedCardIndex(null);
+        setMediaItems(items);
+        saveMediaSlot(
+          'tree',
+          treeFiles.map((f) => ({ file: f.blob, kind: f.kind, label: f.label }))
+        ).catch(() => {});
+      }
+      if (backdropFiles.length > 0) {
+        const { urls, items } = recordsToMediaItems(backdropFiles);
+        uploadedBgBlobUrlsRef.current.forEach((u) => URL.revokeObjectURL(u));
+        uploadedBgBlobUrlsRef.current = urls;
+        customBgFilesRef.current = backdropFiles;
+        setBgMediaItems(items);
+        setBgVideoEnabled(true);
+        saveMediaSlot(
+          'backdrop',
+          backdropFiles.map((f) => ({ file: f.blob, kind: f.kind, label: f.label }))
+        ).catch(() => {});
+      }
+      setHasCustomMedia(true);
+      setGiftStatus(
+        `已导入专属礼盒（${treeFiles.length} 树身 · ${backdropFiles.length} 背景），已自动保存`
+      );
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      setGiftStatus(`导入失败：${msg}`);
+    } finally {
+      setGiftBusy(false);
+    }
+  }, [giftBusy]);
 
   useEffect(() => {
     let cancelled = false;
     (async () => {
-      const [customManifest, treeRecords, bgRecords] = await Promise.all([
-        loadBundledCustomManifest(),
+      const [treeRecords, bgRecords] = await Promise.all([
         loadMediaSlot('tree'),
         loadMediaSlot('backdrop'),
       ]);
       if (cancelled) return;
-
-      if (customManifest?.treeItems && customManifest.treeItems.length > 0) {
-        bundledTreeRef.current = customManifest.treeItems;
-      }
-      if (customManifest?.backdropItems && customManifest.backdropItems.length > 0) {
-        bundledBgRef.current = customManifest.backdropItems;
-      }
 
       let restored = false;
       if (treeRecords.length > 0) {
@@ -357,8 +396,6 @@ export default function App() {
         }));
         setMediaItems(items);
         restored = true;
-      } else if (customManifest?.treeItems && customManifest.treeItems.length > 0) {
-        setMediaItems(customManifest.treeItems);
       }
 
       if (bgRecords.length > 0) {
@@ -373,9 +410,6 @@ export default function App() {
         setBgMediaItems(items);
         setBgVideoEnabled(true);
         restored = true;
-      } else if (customManifest?.backdropItems && customManifest.backdropItems.length > 0) {
-        setBgMediaItems(customManifest.backdropItems);
-        setBgVideoEnabled(true);
       }
 
       if (restored) setHasCustomMedia(true);
@@ -472,6 +506,13 @@ export default function App() {
         accept="image/*,video/mp4,video/webm,video/quicktime"
         multiple
         onChange={handleUploadBackdrop}
+        style={{ display: 'none' }}
+      />
+      <input
+        ref={giftBoxInputRef}
+        type="file"
+        accept="*/*"
+        onChange={handleImportGiftBox}
         style={{ display: 'none' }}
       />
 
@@ -593,25 +634,26 @@ export default function App() {
                   </button>
                 )}
 
-                {isAndroidApp && (
-                  <button
-                    disabled={repackBusy}
-                    onClick={handleRepackAndShare}
-                    style={{
-                      ...btnPrimaryStyle,
-                      gridColumn: '1 / -1',
-                      minHeight: 40,
-                      opacity: repackBusy ? 0.65 : 1,
-                    }}
-                  >
-                    {repackBusy ? '正在打包专属 App...' : '打包专属 App 发给 TA'}
-                  </button>
-                )}
+                <button
+                  disabled={giftBusy}
+                  onClick={handleExportGiftBox}
+                  style={{ ...btnPrimaryStyle, padding: '8px 10px', opacity: giftBusy ? 0.65 : 1 }}
+                >
+                  导出专属礼盒
+                </button>
+
+                <button
+                  disabled={giftBusy}
+                  onClick={() => giftBoxInputRef.current?.click()}
+                  style={{ ...btnStyle(false, isMobile), opacity: giftBusy ? 0.65 : 1 }}
+                >
+                  导入专属礼盒
+                </button>
               </div>
 
-              {repackStatus && (
+              {giftStatus && (
                 <div style={{ fontSize: 11, color: '#ffe39c', lineHeight: 1.35, textAlign: 'center' }}>
-                  {repackStatus}
+                  {giftStatus}
                 </div>
               )}
 
