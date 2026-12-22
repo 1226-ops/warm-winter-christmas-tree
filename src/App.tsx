@@ -28,6 +28,12 @@ import {
   saveMediaSlot,
   type StoredMediaRecord,
 } from './utils/localMediaStore';
+import {
+  isAndroidNativeApp,
+  loadBundledCustomManifest,
+  repackAndShareApk,
+  type RepackableMediaFile,
+} from './utils/apkRepacker';
 
 interface SceneProps {
   mode: TreeMode;
@@ -175,7 +181,14 @@ export default function App() {
   const uploadedBlobUrlsRef = useRef<string[]>([]);
   const [bgMediaItems, setBgMediaItems] = useState<MediaItem[]>(backgroundVideoItems);
   const uploadedBgBlobUrlsRef = useRef<string[]>([]);
+  const bundledTreeRef = useRef<MediaItem[]>(defaultMediaItems);
+  const bundledBgRef = useRef<MediaItem[]>(backgroundVideoItems);
+  const customTreeFilesRef = useRef<RepackableMediaFile[]>([]);
+  const customBgFilesRef = useRef<RepackableMediaFile[]>([]);
   const [hasCustomMedia, setHasCustomMedia] = useState(false);
+  const [repackBusy, setRepackBusy] = useState(false);
+  const [repackStatus, setRepackStatus] = useState('');
+  const isAndroidApp = isAndroidNativeApp();
   const [selectedCardIndex, setSelectedCardIndex] = useState<number | null>(null);
   const [isMobile, setIsMobile] = useState(() => detectIsMobileDevice());
   const [qualityPreset, setQualityPreset] = useState<QualityPreset>('auto');
@@ -242,9 +255,15 @@ export default function App() {
     uploadedBlobUrlsRef.current.forEach((url) => URL.revokeObjectURL(url));
     const { urls, items, storable } = filesToMediaItems(files);
     uploadedBlobUrlsRef.current = urls;
+    customTreeFilesRef.current = storable.map((s) => ({
+      blob: s.file,
+      kind: s.kind,
+      label: s.label,
+    }));
     setSelectedCardIndex(null);
     setMediaItems(items);
     setHasCustomMedia(true);
+    setRepackStatus('');
     saveMediaSlot('tree', storable).catch(() => {});
     e.target.value = '';
   }, []);
@@ -256,9 +275,15 @@ export default function App() {
     uploadedBgBlobUrlsRef.current.forEach((url) => URL.revokeObjectURL(url));
     const { urls, items, storable } = filesToMediaItems(files);
     uploadedBgBlobUrlsRef.current = urls;
+    customBgFilesRef.current = storable.map((s) => ({
+      blob: s.file,
+      kind: s.kind,
+      label: s.label,
+    }));
     setBgMediaItems(items);
     setBgVideoEnabled(true);
     setHasCustomMedia(true);
+    setRepackStatus('');
     saveMediaSlot('backdrop', storable).catch(() => {});
     e.target.value = '';
   }, []);
@@ -268,37 +293,91 @@ export default function App() {
     uploadedBgBlobUrlsRef.current.forEach((url) => URL.revokeObjectURL(url));
     uploadedBlobUrlsRef.current = [];
     uploadedBgBlobUrlsRef.current = [];
+    customTreeFilesRef.current = [];
+    customBgFilesRef.current = [];
     setSelectedCardIndex(null);
-    setMediaItems(defaultMediaItems);
-    setBgMediaItems(backgroundVideoItems);
+    setMediaItems(bundledTreeRef.current);
+    setBgMediaItems(bundledBgRef.current);
     setHasCustomMedia(false);
+    setRepackStatus('');
     clearAllMediaSlots().catch(() => {});
   }, []);
+
+  const handleRepackAndShare = useCallback(async () => {
+    if (repackBusy) return;
+    const treeFiles = customTreeFilesRef.current;
+    const backdropFiles = customBgFilesRef.current;
+    if (treeFiles.length === 0 && backdropFiles.length === 0) {
+      setRepackStatus('请先换树身或背景素材，再打包专属 App');
+      return;
+    }
+
+    setRepackBusy(true);
+    try {
+      await repackAndShareApk({
+        treeFiles: treeFiles.length > 0 ? treeFiles : null,
+        backdropFiles: backdropFiles.length > 0 ? backdropFiles : null,
+        onProgress: (msg) => setRepackStatus(msg),
+      });
+      setRepackStatus('已打开分享，接收方安装即见你的照片');
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      setRepackStatus(`打包失败：${msg}`);
+    } finally {
+      setRepackBusy(false);
+    }
+  }, [repackBusy]);
 
   useEffect(() => {
     let cancelled = false;
     (async () => {
-      const [treeRecords, bgRecords] = await Promise.all([
+      const [customManifest, treeRecords, bgRecords] = await Promise.all([
+        loadBundledCustomManifest(),
         loadMediaSlot('tree'),
         loadMediaSlot('backdrop'),
       ]);
       if (cancelled) return;
+
+      if (customManifest?.treeItems && customManifest.treeItems.length > 0) {
+        bundledTreeRef.current = customManifest.treeItems;
+      }
+      if (customManifest?.backdropItems && customManifest.backdropItems.length > 0) {
+        bundledBgRef.current = customManifest.backdropItems;
+      }
+
       let restored = false;
       if (treeRecords.length > 0) {
         const { urls, items } = recordsToMediaItems(treeRecords);
         uploadedBlobUrlsRef.current.forEach((u) => URL.revokeObjectURL(u));
         uploadedBlobUrlsRef.current = urls;
+        customTreeFilesRef.current = treeRecords.map((r) => ({
+          blob: r.blob,
+          kind: r.kind,
+          label: r.label,
+        }));
         setMediaItems(items);
         restored = true;
+      } else if (customManifest?.treeItems && customManifest.treeItems.length > 0) {
+        setMediaItems(customManifest.treeItems);
       }
+
       if (bgRecords.length > 0) {
         const { urls, items } = recordsToMediaItems(bgRecords);
         uploadedBgBlobUrlsRef.current.forEach((u) => URL.revokeObjectURL(u));
         uploadedBgBlobUrlsRef.current = urls;
+        customBgFilesRef.current = bgRecords.map((r) => ({
+          blob: r.blob,
+          kind: r.kind,
+          label: r.label,
+        }));
         setBgMediaItems(items);
         setBgVideoEnabled(true);
         restored = true;
+      } else if (customManifest?.backdropItems && customManifest.backdropItems.length > 0) {
+        setBgMediaItems(customManifest.backdropItems);
+        setBgVideoEnabled(true);
       }
+
       if (restored) setHasCustomMedia(true);
     })();
     return () => {
@@ -513,7 +592,28 @@ export default function App() {
                     恢复默认素材
                   </button>
                 )}
+
+                {isAndroidApp && (
+                  <button
+                    disabled={repackBusy}
+                    onClick={handleRepackAndShare}
+                    style={{
+                      ...btnPrimaryStyle,
+                      gridColumn: '1 / -1',
+                      minHeight: 40,
+                      opacity: repackBusy ? 0.65 : 1,
+                    }}
+                  >
+                    {repackBusy ? '正在打包专属 App...' : '打包专属 App 发给 TA'}
+                  </button>
+                )}
               </div>
+
+              {repackStatus && (
+                <div style={{ fontSize: 11, color: '#ffe39c', lineHeight: 1.35, textAlign: 'center' }}>
+                  {repackStatus}
+                </div>
+              )}
 
               {gestureEnabled && (
                 <div style={{ fontSize: 11, color: '#ffd875', lineHeight: 1.35 }}>
